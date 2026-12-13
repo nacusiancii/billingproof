@@ -37,6 +37,15 @@ const publicUrl =
   `http://127.0.0.1:${port}`;
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl?.trim()) throw new Error("DATABASE_URL is required to start BillingProof");
+if (process.env.RAILWAY_ENVIRONMENT_NAME) {
+  if (!/^https:\/\//.test(publicUrl) || !/^(sk|rk)_test_/.test(process.env.STRIPE_SECRET_KEY ?? "")) {
+    throw new Error("Railway requires an HTTPS PUBLIC_URL and a Stripe test key");
+  }
+  if (process.env.RAILWAY_ENVIRONMENT_NAME === "development" &&
+      (!process.env.BILLINGPROOF_PROVISION_TOKEN?.trim() || !process.env.BILLINGPROOF_DB_SCHEMA?.trim())) {
+    throw new Error("Railway development requires a provisioning token and a dedicated Postgres schema");
+  }
+}
 
 const service = new BillingProofService({
   stripeSecretKey: process.env.STRIPE_SECRET_KEY,

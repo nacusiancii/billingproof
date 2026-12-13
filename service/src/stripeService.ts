@@ -97,6 +97,10 @@ export class BillingProofService {
     return this.store.init();
   }
 
+  async checkReady(): Promise<void> {
+    if (!await this.store.meters()) throw new Error("Missing shared meter settings");
+  }
+
   close() {
     return this.store.close();
   }

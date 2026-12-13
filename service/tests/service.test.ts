@@ -127,6 +127,21 @@ test("1. Refuses sk_live_ and rk_live_ keys unconditionally", () => {
   assert.equal(assertSafeStripeKey("sk_test_ok"), "sk_test_ok");
 });
 
+test("readiness requires the billing schema while health only checks the process", async (t) => {
+  const service = new BillingProofService(await testDatabase(t));
+  const server = createApp(service).listen(0, "127.0.0.1");
+  await new Promise<void>((resolve) => server.once("listening", resolve));
+  t.after(async () => {
+    server.close();
+    await service.close();
+  });
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  assert.equal((await fetch(`${base}/health`)).status, 200);
+  assert.equal((await fetch(`${base}/ready`)).status, 503);
+  await service.init();
+  assert.equal((await fetch(`${base}/ready`)).status, 200);
+});
+
 test("2. Multi-tenant isolation, shared meters, idempotent outcome metering, breaker 402, and 409 on unpaid/duplicate top-up", async (t) => {
   const mock = createMockStripe();
   const service = new BillingProofService({
