@@ -1,6 +1,9 @@
 name: Release
 
 on:
+  # Every merge to main ships a patch release; dispatch for minor/major.
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       bump:
@@ -14,9 +17,13 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: billingproof-release
+  cancel-in-progress: false
+
 jobs:
   version:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: github.event_name != 'release' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.next.outputs.tag }}
@@ -26,7 +33,7 @@ jobs:
           fetch-depth: 0
       - id: next
         env:
-          BUMP: ${{ inputs.bump }}
+          BUMP: ${{ inputs.bump || 'patch' }}
         run: |
           tag=$(git tag | bash .github/scripts/next-version.sh "$BUMP")
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
@@ -37,10 +44,9 @@ jobs:
     with:
       version: ${{ needs.version.outputs.tag }}
 
-  draft:
+  publish:
     needs: [version, check]
     runs-on: ubuntu-latest
-    concurrency: billingproof-draft
     permissions:
       contents: write
     env:
@@ -52,23 +58,20 @@ jobs:
         with:
           name: billingproof-${{ env.TAG }}
           path: dist
-      - name: Prepare a draft for manual publication
+      - name: Publish the release
         run: |
           cd dist
           sha256sum -c SHA256SUMS
-          drafts=$(gh api 'repos/{owner}/{repo}/releases' --paginate --jq '.[] | select(.draft) | .tag_name')
-          if [[ -n "$drafts" ]]; then
-            echo "::error::Review the existing draft first ($drafts)"
-            exit 1
-          fi
-          gh release create "$TAG" --draft --target "$GITHUB_SHA" --generate-notes --title "$TAG" ./*
+          gh release create "$TAG" --target "$GITHUB_SHA" --generate-notes --title "$TAG" --latest ./*
 
+  # Releases made with GITHUB_TOKEN don't fire the release event, so check here too.
   public-install:
-    if: github.event_name == 'release'
+    if: always() && (github.event_name == 'release' || needs.publish.result == 'success')
+    needs: [version, publish]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Verify the published installer
         env:
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ github.event.release.tag_name || needs.version.outputs.tag }}
         run: bash .github/scripts/check-install.sh "$TAG"
