@@ -23,6 +23,8 @@ type Backend interface {
 	URL() string
 	SetCanonicalSubscription(sub ShadowSubscription)
 	GetTotalMeteredUnits(customerID string) int
+	Payments() []RecordedPayment
+	SetPaymentPaid(id string, paid bool)
 }
 
 type RecordedMeterEvent struct {
@@ -51,12 +53,15 @@ type Store struct {
 	mu            sync.RWMutex
 	meterEvents   map[string][]RecordedMeterEvent
 	subscriptions map[string]ShadowSubscription
+	payments      []RecordedPayment
+	prices        map[string]int64
 }
 
 func NewStore() *Store {
 	return &Store{
 		meterEvents:   make(map[string][]RecordedMeterEvent),
 		subscriptions: make(map[string]ShadowSubscription),
+		prices:        make(map[string]int64),
 	}
 }
 
@@ -178,6 +183,10 @@ func (p *ShadowProxy) GetTotalMeteredUnits(customerID string) int {
 	return p.store.GetTotalMeteredUnits(customerID)
 }
 
+func (p *ShadowProxy) Payments() []RecordedPayment { return p.store.Payments() }
+
+func (p *ShadowProxy) SetPaymentPaid(id string, paid bool) { p.store.SetPaymentPaid(id, paid) }
+
 func (p *ShadowProxy) ClearCustomer(customerID string) {
 	p.store.ClearCustomer(customerID)
 }
@@ -267,6 +276,18 @@ func (p *ShadowProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			"customerId": cid,
 			"totalUnits": p.store.GetTotalMeteredUnits(cid),
 		})
+		return
+	}
+
+	if r.Method == http.MethodGet && pathname == "/__proxy/payments" {
+		WriteJSON(w, http.StatusOK, map[string]any{"payments": p.store.Payments()})
+		return
+	}
+
+	if r.Method == http.MethodPut && strings.HasPrefix(pathname, "/__proxy/payments/") {
+		id, _ := url.PathUnescape(strings.TrimPrefix(pathname, "/__proxy/payments/"))
+		p.store.SetPaymentPaid(id, r.URL.Query().Get("paid") == "true")
+		WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
 		return
 	}
 
@@ -366,4 +387,37 @@ func (r *RemoteProxy) GetTotalMeteredUnits(customerID string) int {
 		return 0
 	}
 	return out.TotalUnits
+}
+
+func (r *RemoteProxy) Payments() []RecordedPayment {
+	resp, err := r.client.Get(r.baseURL + "/__proxy/payments")
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil
+	}
+	var out struct {
+		Payments []RecordedPayment `json:"payments"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || out.Payments == nil {
+		if err == nil {
+			return []RecordedPayment{}
+		}
+		return nil
+	}
+	return out.Payments
+}
+
+func (r *RemoteProxy) SetPaymentPaid(id string, paid bool) {
+	req, err := http.NewRequest(http.MethodPut, r.baseURL+"/__proxy/payments/"+url.PathEscape(id)+"?paid="+strconv.FormatBool(paid), nil)
+	if err != nil {
+		return
+	}
+	resp, err := r.client.Do(req)
+	if err == nil {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+	}
 }

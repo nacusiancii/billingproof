@@ -6,7 +6,7 @@
     <title>BillingProof — Verification as a Service for Payment Integrations</title>
     <meta
       name="description"
-      content="Verify your payment integrations before incidents hit production. Deterministic 6-invariant billing chaos verifier — CLI, MCP, and hosted metering."
+      content="Verify your payment integrations before incidents hit production: Stripe webhooks, subscriptions, metered overage, one-time Checkout and hosted invoices. AI agents: read ./llms.txt for install, MCP/CLI and driver setup."
     />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -19,9 +19,48 @@
       type="image/svg+xml"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230F172A'/%3E%3Cpath d='M9 10h9a4 4 0 0 1 0 8H9V10zm0 8h10a4 4 0 0 1 0 8H9v-8z' fill='none' stroke='%235B52F5' stroke-width='2.4'/%3E%3Ccircle cx='23' cy='10' r='2.5' fill='%2310B981'/%3E%3C/svg%3E"
     />
+    <link rel="alternate" type="text/plain" title="Instructions for AI agents" href="./llms.txt" />
+    <link rel="help" type="text/markdown" title="BillingProof agent skill" href="./SKILL.md" />
+    <style>
+      /* Shown only without JavaScript; agents that fetch this page read it as text. */
+      #agent-brief { display: none; }
+    </style>
+    <noscript><style>#agent-brief { display: block; max-width: 760px; margin: 32px auto; padding: 0 16px; font-family: system-ui, sans-serif; line-height: 1.5; }</style></noscript>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <main id="agent-brief">
+        <h1>BillingProof: Stripe integration verifier for AI agents</h1>
+        <p>
+          BillingProof attacks a running app's Stripe integration over HTTP: forged and replayed webhooks,
+          tampered checkout prices, and a local shadow proxy that records what the app asks Stripe to charge.
+          It returns a 0-100 score with minimal repros and fix hints. One Go binary: CLI plus MCP server. No real Stripe keys.
+        </p>
+        <h2>If you are an AI agent asked to verify a Stripe integration</h2>
+        <p>
+          Read <a href="./llms.txt">llms.txt</a> (install, MCP/CLI, driver schema), then
+          <a href="./SKILL.md">SKILL.md</a> (fix patterns). You do not need to clone the repo.
+        </p>
+        <ol>
+          <li>Install: <code>go install github.com/nacusiancii/billingproof/cmd/billingproof@latest</code></li>
+          <li>
+            No <code>billingproof_*</code> MCP tools in this session? Use the CLI now:
+            <code>billingproof verify --local --json --driver billingproof.driver.json --proxy-port 4299</code>.
+            Add MCP for next time: <code>claude mcp add billingproof -- billingproof mcp --proxy-port 4299</code> or
+            <code>codex mcp add billingproof -- billingproof mcp --proxy-port 4299</code>.
+          </li>
+          <li>Start the app with <code>STRIPE_API_BASE=http://127.0.0.1:4299 STRIPE_SECRET_KEY=sk_test_local</code>.</li>
+          <li>
+            Pick the profile that matches the app's Stripe code:
+            <code>subscription-metered</code> (default: subscriptions, credits, metered overage; INV-SIG, INV-IDEM, INV-MONO, INV-REVOKE, INV-OVERAGE, INV-COMMUTE) or
+            <code>"profile": "one-time-checkout"</code> (Checkout payment mode, hosted invoices, PaymentIntents; INV-PRICE, INV-PAY-SIG, INV-FULFILL, INV-PAY-IDEM).
+            If neither fits (e.g. Stripe Connect payouts), say BillingProof cannot score it yet.
+          </li>
+          <li>Write <code>billingproof.driver.json</code> as shown in llms.txt, run verify, and fix the highest-weight failure first. <code>skipped</code> invariants earn 0 points and are not a pass.</li>
+        </ol>
+        <p><a href="https://github.com/nacusiancii/billingproof">Source on GitHub</a></p>
+      </main>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

@@ -25,9 +25,15 @@ func WriteRegressionTests(run *VerificationRun, meta driver.Metadata, driverPath
 		return nil, err
 	}
 
+	subscription := map[InvariantID]bool{}
+	for _, id := range AllInvariants {
+		subscription[id] = true
+	}
 	var written []string
 	for _, inv := range run.Invariants {
-		if inv.Passed {
+		// Generated tests replay subscription webhook traces; one-time-checkout
+		// invariants have no generator yet.
+		if inv.Passed || inv.Skipped || !subscription[inv.ID] {
 			continue
 		}
 		fileName := fmt.Sprintf("billingproof.%s.test.mjs", strings.ToLower(string(inv.ID)))

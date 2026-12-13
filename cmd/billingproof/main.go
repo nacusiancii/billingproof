@@ -79,7 +79,7 @@ Usage:
 
 Commands:
   init      Provision an isolated API key + $5.00 starter credit grant on the Service Layer
-  verify    Run the 6-invariant Stripe chaos verifier against a running app
+  verify    Run the billing chaos verifier (subscription-metered or one-time-checkout profile) against a running app
   replay    Shrink a noisy production Stripe webhook trace via Zeller ddmin
   proxy     Run a standalone STRIPE_API_BASE recording & canonical-state shadow proxy
   budget    Show remaining credits, compute/outcome spend, and circuit breaker headroom
@@ -186,7 +186,7 @@ func cmdVerify(args []string) error {
 				continue
 			}
 			if !engine.IsValidInvariant(id) {
-				return fmt.Errorf("unknown invariant %q (valid: INV-SIG, INV-IDEM, INV-MONO, INV-REVOKE, INV-OVERAGE, INV-COMMUTE)", id)
+				return fmt.Errorf("unknown invariant %q (subscription-metered: %s; one-time-checkout: %s)", id, engine.InvariantIDsFor("subscription-metered"), engine.InvariantIDsFor("one-time-checkout"))
 			}
 			only = append(only, id)
 		}
@@ -292,7 +292,7 @@ func cmdVerify(args []string) error {
 
 	var failingIDs []string
 	for _, inv := range run.Invariants {
-		if !inv.Passed {
+		if !inv.Passed && !inv.Skipped {
 			failingIDs = append(failingIDs, string(inv.ID))
 		}
 	}
@@ -585,7 +585,11 @@ func cmdMCP(args []string) error {
 }
 
 func printScorecard(run *engine.VerificationRun) {
-	fmt.Printf("\nBillingProof %s Verification — %s\n", run.Version, run.TargetName)
+	profile := ""
+	if run.Profile != "" {
+		profile = " [" + run.Profile + "]"
+	}
+	fmt.Printf("\nBillingProof %s Verification — %s%s\n", run.Version, run.TargetName, profile)
 	fmt.Printf("Score: %d/%d  |  Run: %s  |  Seed: %d  |  Duration: %dms\n",
 		run.Score, run.MaxScore, run.RunID, run.Seed, run.DurationMs)
 	if run.HeldOutPassed != nil {
@@ -600,9 +604,13 @@ func printScorecard(run *engine.VerificationRun) {
 		mark := "FAIL"
 		if inv.Passed {
 			mark = "PASS"
+		} else if inv.Skipped {
+			mark = "SKIP"
 		}
-		fmt.Printf("[%s] %-11s (%2d/%2d)  %s\n", mark, inv.ID, inv.EarnedPoints, inv.Weight, inv.FounderHeadline)
-		if !inv.Passed {
+		fmt.Printf("[%s] %-12s (%2d/%2d)  %s\n", mark, inv.ID, inv.EarnedPoints, inv.Weight, inv.FounderHeadline)
+		if inv.Skipped {
+			fmt.Printf("       To verify: %s\n", inv.FixClassHint)
+		} else if !inv.Passed {
 			fmt.Printf("       Observed : %s\n", inv.Observed)
 			if inv.RawTraceLength > 0 {
 				labels := make([]string, len(inv.MinimalRepro))

@@ -10,7 +10,10 @@ BillingProof is split into two layers:
    - Runs locally against any already-running target app with zero live provider secret keys and zero runtime dependencies.
    - Single binary provides both **CLI** (`init`, `verify`, `replay`, `proxy`, `budget`, `topup`) and **MCP stdio server** (`billingproof mcp`).
    - Embeds a local `STRIPE_API_BASE` recording and canonical-state shadow proxy (`POST /v1/billing/meter_events` with `identifier` deduplication, `GET /v1/subscriptions/:id`, `GET /v1/customers/:id`).
-   - Verifies 6 liveness-guarded invariants (`INV-SIG`, `INV-IDEM`, `INV-MONO`, `INV-REVOKE`, `INV-OVERAGE`, `INV-COMMUTE`), shrinks failing traces via Zeller's `ddmin`, and runs a held-out random seed check on `100/100`.
+   - Scores each app against a driver profile of liveness-guarded invariants, shrinks failing traces via Zeller's `ddmin`, and runs a held-out random seed check on `100/100`:
+     - `subscription-metered` (default): `INV-SIG`, `INV-IDEM`, `INV-MONO`, `INV-REVOKE`, `INV-OVERAGE`, `INV-COMMUTE`.
+     - `one-time-checkout` (Stripe Checkout payment mode, hosted invoices, PaymentIntents): `INV-PRICE` (client price tampering), `INV-PAY-SIG`, `INV-FULFILL`, `INV-PAY-IDEM`. The shadow proxy records the checkout sessions, invoices, invoice items and payment intents the app creates. Invariants the driver can't observe are reported as `skipped` (0 pts, not failures). See `examples/freight-invoice.driver.json`.
+   - AI agents can start from the Pages URL: it serves `llms.txt` and `SKILL.md`.
 
 2. **Service Layer (`service/`, TypeScript Express backend)**
    - Multi-tenant Stripe usage + outcome billing backend keyed by per-tenant `X-API-Key` (`bp_key_...`).
@@ -24,7 +27,7 @@ BillingProof's hosted metering stays on Stripe while the User Layer verifier exp
 
 | Integration | Role | Status | Verification Scope |
 | --- | --- | --- | --- |
-| **Stripe** | Payment Provider | **Live** | 6 invariants (`100 pts`) + `STRIPE_API_BASE` shadow proxy |
+| **Stripe** | Payment Provider | **Live** | `subscription-metered` (6 invariants) and `one-time-checkout` (4 invariants) profiles, `100 pts` each, + `STRIPE_API_BASE` shadow proxy |
 | **Paddle (Billing v2)** | Payment Provider | **Planned (Phase 2)** | 6/6 invariant parity (`Paddle-Signature`, `transaction.completed`, `subscription.*`) + `PADDLE_API_BASE` shadow proxy |
 | **HubSpot CRM Sync** | CRM Drift Connector | **Planned (Phase 3)** | `INV-CRM-SYNC` via `HUBSPOT_API_BASE` shadow proxy (duplicate deals, zombie active stages, missed churn updates) |
 
