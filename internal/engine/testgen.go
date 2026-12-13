@@ -8,11 +8,19 @@ import (
 	"strings"
 
 	"github.com/nacusiancii/billingproof/internal/driver"
+	"github.com/nacusiancii/billingproof/internal/provider"
 )
 
 // WriteRegressionTests generates standalone HMAC-signed node:test regression files
 // for every failing invariant in run, driving the app via the billingproof CLI or direct HTTP.
 func WriteRegressionTests(run *VerificationRun, meta driver.Metadata, driverPath, outputDir string) ([]string, error) {
+	if meta.Provider == "" && run != nil && run.Provider != "" {
+		meta.Provider = run.Provider
+	}
+	prov, err := resolveProvider(nil, meta)
+	if err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(outputDir, 0o755); err != nil {
 		return nil, err
 	}
@@ -24,7 +32,7 @@ func WriteRegressionTests(run *VerificationRun, meta driver.Metadata, driverPath
 		}
 		fileName := fmt.Sprintf("billingproof.%s.test.mjs", strings.ToLower(string(inv.ID)))
 		fullPath := filepath.Join(outputDir, fileName)
-		code := generateRegressionTestCode(inv, meta, driverPath)
+		code := generateRegressionTestCode(inv, meta, prov, driverPath)
 		if err := os.WriteFile(fullPath, []byte(code), 0o644); err != nil {
 			return written, err
 		}
@@ -33,7 +41,7 @@ func WriteRegressionTests(run *VerificationRun, meta driver.Metadata, driverPath
 	return written, nil
 }
 
-func generateRegressionTestCode(inv InvariantResult, meta driver.Metadata, driverPath string) string {
+func generateRegressionTestCode(inv InvariantResult, meta driver.Metadata, prov provider.Provider, driverPath string) string {
 	credits := meta.IncludedCreditsPerCycle
 	if credits <= 0 {
 		credits = 1000
@@ -43,6 +51,19 @@ func generateRegressionTestCode(inv InvariantResult, meta driver.Metadata, drive
 	driverPathJSON, _ := json.Marshal(driverPath)
 	testTitleJSON, _ := json.Marshal(testTitle)
 	webhookURLJSON, _ := json.Marshal(meta.WebhookURL)
+	secretEnvVar := strings.ReplaceAll(strings.ToUpper(prov.Name()), "-", "_") + "_WEBHOOK_SECRET"
+
+	providerArgLine := ""
+	if prov.Name() != provider.DefaultName {
+		providerArgLine = fmt.Sprintf("\n    args.push(\"--provider\", %q);", prov.Name())
+	}
+
+	directSmoke := strings.TrimSpace(prov.DirectSmokeJS(credits, secretEnvVar))
+	if directSmoke == "" {
+		directSmoke = fmt.Sprintf(`  assert.fail("Set BILLINGPROOF_DRIVER to run %s regression tests via the BillingProof CLI.");`, prov.DisplayName())
+	} else {
+		directSmoke = "  " + directSmoke
+	}
 
 	return fmt.Sprintf(`import test from "node:test";
 import assert from "node:assert/strict";
@@ -53,20 +74,15 @@ import { execFileSync } from "node:child_process";
 // %s
 // Fix hint: %s
 
-function signStripeWebhook(payload, secret, ts = Math.floor(Date.now() / 1000)) {
-  const sig = crypto.createHmac("sha256", secret).update(ts + "." + payload).digest("hex");
-  return "t=" + ts + ",v1=" + sig;
-}
-
 test(%s, async () => {
   const driverPath = process.env.BILLINGPROOF_DRIVER || %s;
   const targetUrl = process.env.TARGET_URL || "";
   const webhookUrl = %s;
-  const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET || "";
+  const webhookSecret = process.env.%s || "";
 
   // Option A: Verify via BillingProof CLI if driverPath is configured
   if (driverPath) {
-    const args = ["verify", "--local", "--json", "--driver", driverPath, "--only", %q];
+    const args = ["verify", "--local", "--json", "--driver", driverPath, "--only", %q];%s
     if (targetUrl) args.push("--target-url", targetUrl);
     if (webhookSecret) args.push("--webhook-secret", webhookSecret);
     const out = execFileSync("billingproof", args, { encoding: "utf8" });
@@ -76,21 +92,7 @@ test(%s, async () => {
     return;
   }
 
-  // Option B: Direct signed webhook smoke check (requires STRIPE_WEBHOOK_SECRET)
-  assert.ok(webhookSecret, "Set STRIPE_WEBHOOK_SECRET to run direct webhook check");
-  const payload = JSON.stringify({
-    id: "evt_reg_" + crypto.randomBytes(4).toString("hex"),
-    object: "event",
-    created: Math.floor(Date.now() / 1000),
-    type: "invoice.paid",
-    data: { object: { customer: "cus_reg_" + crypto.randomBytes(4).toString("hex"), lines: { data: [{ metadata: { included_credits: "%d" } }] } } },
-  });
-  const res = await fetch(webhookUrl, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "stripe-signature": signStripeWebhook(payload, webhookSecret) },
-    body: payload,
-  });
-  assert.ok(res.status >= 200 && res.status < 300, "Expected 2xx webhook response, got " + res.status);
+%s
 });
 `,
 		inv.RawTraceLength,
@@ -100,8 +102,10 @@ test(%s, async () => {
 		string(testTitleJSON),
 		string(driverPathJSON),
 		string(webhookURLJSON),
+		secretEnvVar,
 		string(inv.ID),
+		providerArgLine,
 		string(inv.ID),
-		credits,
+		directSmoke,
 	)
 }

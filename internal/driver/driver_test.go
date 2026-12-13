@@ -182,3 +182,92 @@ func TestExpandEnvPlaceholderEmbedded(t *testing.T) {
 		t.Fatalf("expected embedded default expansion, got %q", got)
 	}
 }
+
+func TestDriverProviderDefaultAndOverride(t *testing.T) {
+	baseCfg := JSONDriverConfig{
+		Name:          "ProviderTestApp",
+		BaseURL:       "http://127.0.0.1:4200",
+		WebhookURL:    "{{baseUrl}}/webhooks/stripe",
+		WebhookSecret: "whsec_test",
+		ReadBillingState: &ReadStateSpec{
+			RequestSpec: RequestSpec{Method: "GET", URL: "{{baseUrl}}/api/account?customerId={{customerId}}"},
+		},
+		ConsumeUnit: &ConsumeSpec{
+			RequestSpec: RequestSpec{Method: "POST", URL: "{{baseUrl}}/api/generate"},
+		},
+	}
+
+	drvDefault, err := NewJSONDriver(baseCfg, "", "")
+	if err != nil {
+		t.Fatalf("NewJSONDriver default: %v", err)
+	}
+	if drvDefault.Meta().Provider != "stripe" {
+		t.Fatalf("expected default provider stripe, got %q", drvDefault.Meta().Provider)
+	}
+
+	explicitCfg := baseCfg
+	explicitCfg.Provider = " Paddle "
+	drvExplicit, err := NewJSONDriver(explicitCfg, "", "")
+	if err != nil {
+		t.Fatalf("NewJSONDriver explicit: %v", err)
+	}
+	if drvExplicit.Meta().Provider != "paddle" {
+		t.Fatalf("expected normalized provider paddle, got %q", drvExplicit.Meta().Provider)
+	}
+
+	// Test Load() with JSON file: whitespace-only override must NOT clobber declared provider.
+	dir := t.TempDir()
+	driverFile := filepath.Join(dir, "paddle.driver.json")
+	raw, _ := json.Marshal(explicitCfg)
+	if err := os.WriteFile(driverFile, raw, 0o644); err != nil {
+		t.Fatalf("write driver file: %v", err)
+	}
+
+	ctx := context.Background()
+	loadedWS, err := Load(ctx, LoadOptions{DriverPath: driverFile, Provider: "   "})
+	if err != nil {
+		t.Fatalf("Load whitespace override: %v", err)
+	}
+	if loadedWS.Meta().Provider != "paddle" {
+		t.Fatalf("whitespace Provider override clobbered driver provider: got %q", loadedWS.Meta().Provider)
+	}
+
+	loadedOverride, err := Load(ctx, LoadOptions{DriverPath: driverFile, Provider: "Stripe"})
+	if err != nil {
+		t.Fatalf("Load explicit override: %v", err)
+	}
+	if loadedOverride.Meta().Provider != "stripe" {
+		t.Fatalf("expected Load override stripe, got %q", loadedOverride.Meta().Provider)
+	}
+
+	// Test CmdDriver provider from describe + default /webhooks/<provider> URL + whitespace guard.
+	scriptPath := filepath.Join(dir, "cmd-driver.sh")
+	script := `#!/bin/sh
+read line
+case "$line" in
+  *'"describe"'*)
+    echo '{"name":"PaddleShell","provider":"paddle"}'
+    ;;
+  *)
+    echo '{"ok":true}'
+    ;;
+esac
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+		t.Fatalf("write cmd script: %v", err)
+	}
+	cmdDrv, err := Load(ctx, LoadOptions{
+		DriverCmd: scriptPath,
+		TargetURL: "http://127.0.0.1:4555",
+		Provider:  "   ",
+	})
+	if err != nil {
+		t.Fatalf("Load cmd driver: %v", err)
+	}
+	if cmdDrv.Meta().Provider != "paddle" {
+		t.Fatalf("expected cmd driver provider paddle, got %q", cmdDrv.Meta().Provider)
+	}
+	if cmdDrv.Meta().WebhookURL != "http://127.0.0.1:4555/webhooks/paddle" {
+		t.Fatalf("expected default webhook URL for paddle, got %q", cmdDrv.Meta().WebhookURL)
+	}
+}

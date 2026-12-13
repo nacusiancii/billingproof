@@ -8,11 +8,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nacusiancii/billingproof/internal/provider"
 	"github.com/nacusiancii/billingproof/internal/proxy"
 )
 
 func TestMCPInitializeToolsListAndBudgetCall(t *testing.T) {
-	p := proxy.New()
+	p := proxy.New(provider.AllProxyHandlers()...)
 	proxyURL, err := p.Start(0)
 	if err != nil {
 		t.Fatalf("start proxy: %v", err)
@@ -63,12 +64,13 @@ func TestMCPInitializeToolsListAndBudgetCall(t *testing.T) {
 		t.Fatalf("unexpected serverInfo: %+v", initResp.Result.ServerInfo)
 	}
 
-	// 2. Check tools/list: exact 5 tools, NO billingproof_analyze
+	// 2. Check tools/list: exact 5 tools, NO billingproof_analyze, and provider + replay enums present
 	var listResp struct {
 		ID     int `json:"id"`
 		Result struct {
 			Tools []struct {
-				Name string `json:"name"`
+				Name        string         `json:"name"`
+				InputSchema map[string]any `json:"inputSchema"`
 			} `json:"tools"`
 		} `json:"result"`
 	}
@@ -76,8 +78,10 @@ func TestMCPInitializeToolsListAndBudgetCall(t *testing.T) {
 		t.Fatalf("unmarshal list: %v", err)
 	}
 	gotNames := map[string]bool{}
+	toolsByName := map[string]map[string]any{}
 	for _, tl := range listResp.Result.Tools {
 		gotNames[tl.Name] = true
+		toolsByName[tl.Name] = tl.InputSchema
 	}
 	if len(gotNames) != 5 {
 		t.Fatalf("expected exactly 5 tools, got %d: %v", len(gotNames), gotNames)
@@ -95,6 +99,23 @@ func TestMCPInitializeToolsListAndBudgetCall(t *testing.T) {
 		if !gotNames[expected] {
 			t.Fatalf("missing expected MCP tool %q", expected)
 		}
+	}
+
+	verifyProps, _ := toolsByName["billingproof_verify"]["properties"].(map[string]any)
+	provProp, _ := verifyProps["provider"].(map[string]any)
+	provEnum, _ := provProp["enum"].([]any)
+	if len(provEnum) == 0 || provEnum[0] != "stripe" {
+		t.Fatalf("expected billingproof_verify provider enum containing stripe, got %v", provEnum)
+	}
+
+	replayProps, _ := toolsByName["billingproof_replay_incident"]["properties"].(map[string]any)
+	eventsProp, _ := replayProps["events"].(map[string]any)
+	itemsProp, _ := eventsProp["items"].(map[string]any)
+	itemProps, _ := itemsProp["properties"].(map[string]any)
+	evTypeProp, _ := itemProps["eventType"].(map[string]any)
+	evEnum, _ := evTypeProp["enum"].([]any)
+	if len(evEnum) != 5 {
+		t.Fatalf("expected 5 Stripe replay events in schema, got %v", evEnum)
 	}
 
 	// 3. Check tools/call -> billingproof_budget_status includes stripe_proxy_url

@@ -42,6 +42,7 @@ type ConsumeSpec struct {
 
 type JSONDriverConfig struct {
 	Name                    string         `json:"name"`
+	Provider                string         `json:"provider,omitempty"`
 	BaseURL                 string         `json:"baseUrl,omitempty"`
 	WebhookURL              string         `json:"webhookUrl"`
 	WebhookSecret           string         `json:"webhookSecret"`
@@ -133,6 +134,7 @@ func NewJSONDriver(cfg JSONDriverConfig, targetURLOverride, webhookSecretOverrid
 		baseURL: baseURL,
 		meta: Metadata{
 			Name:                    name,
+			Provider:                normalizeProvider(cfg.Provider),
 			WebhookURL:              webhookURL,
 			WebhookSecret:           secret,
 			IncludedCreditsPerCycle: credits,

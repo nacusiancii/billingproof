@@ -16,6 +16,7 @@ import (
 	"github.com/nacusiancii/billingproof/internal/config"
 	"github.com/nacusiancii/billingproof/internal/driver"
 	"github.com/nacusiancii/billingproof/internal/engine"
+	"github.com/nacusiancii/billingproof/internal/provider"
 	"github.com/nacusiancii/billingproof/internal/proxy"
 )
 
@@ -189,25 +190,21 @@ func (s *Server) handleRequest(ctx context.Context, req rpcRequest) rpcResponse 
 
 func (s *Server) listTools() []toolDefinition {
 	invEnum := []string{"INV-SIG", "INV-IDEM", "INV-MONO", "INV-REVOKE", "INV-OVERAGE", "INV-COMMUTE"}
-	eventEnum := []string{
-		"checkout.session.completed",
-		"invoice.paid",
-		"invoice.payment_failed",
-		"customer.subscription.deleted",
-		"customer.subscription.updated",
-	}
+	eventEnum := provider.AllReplayEventNames()
+	providerEnum := provider.Names()
 
 	return []toolDefinition{
 		{
 			Name:        "billingproof_verify",
-			Description: "Run BillingProof's black-box HTTP Stripe chaos oracle and ddmin trace shrinker against an already-running target app via its billingproof.driver.json or --driver-cmd adapter. Returns 0-100 score, minimal failing sequences, fix hints, and budget status.",
+			Description: "Run BillingProof's black-box HTTP billing chaos oracle and ddmin trace shrinker against an already-running target app via its billingproof.driver.json or --driver-cmd adapter. Returns 0-100 score, minimal failing sequences, fix hints, and budget status.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"driverPath":    map[string]any{"type": "string", "description": "Path to billingproof.driver.json"},
 					"driverCmd":     map[string]any{"type": "string", "description": "Optional subprocess driver command (JSON-line stdin/stdout)"},
+					"provider":      map[string]any{"type": "string", "enum": providerEnum, "description": "Optional payment provider override (defaults to driver JSON provider or 'stripe')"},
 					"targetUrl":     map[string]any{"type": "string", "description": "Base URL override for the running target app"},
-					"webhookSecret": map[string]any{"type": "string", "description": "Optional Stripe webhook signing secret override"},
+					"webhookSecret": map[string]any{"type": "string", "description": "Optional webhook signing secret override"},
 					"only": map[string]any{
 						"type":        "array",
 						"items":       map[string]any{"type": "string", "enum": invEnum},
@@ -240,6 +237,7 @@ func (s *Server) listTools() []toolDefinition {
 					"brokenCondition": map[string]any{"type": "string", "enum": []string{"double_credit", "zombie_resurrect", "zero_credits"}},
 					"driverPath":      map[string]any{"type": "string"},
 					"driverCmd":       map[string]any{"type": "string"},
+					"provider":        map[string]any{"type": "string", "enum": providerEnum},
 					"targetUrl":       map[string]any{"type": "string"},
 					"webhookSecret":   map[string]any{"type": "string"},
 				},
@@ -318,6 +316,7 @@ func (s *Server) toolVerify(ctx context.Context, rawArgs json.RawMessage) map[st
 	var args struct {
 		DriverPath    string   `json:"driverPath"`
 		DriverCmd     string   `json:"driverCmd"`
+		Provider      string   `json:"provider"`
 		TargetURL     string   `json:"targetUrl"`
 		WebhookSecret string   `json:"webhookSecret"`
 		Only          []string `json:"only"`
@@ -371,6 +370,7 @@ func (s *Server) toolVerify(ctx context.Context, rawArgs json.RawMessage) map[st
 	drv, err := driver.Load(ctx, driver.LoadOptions{
 		DriverPath:    args.DriverPath,
 		DriverCmd:     args.DriverCmd,
+		Provider:      args.Provider,
 		TargetURL:     args.TargetURL,
 		WebhookSecret: args.WebhookSecret,
 	})
@@ -457,6 +457,7 @@ func (s *Server) toolReplay(ctx context.Context, rawArgs json.RawMessage) map[st
 		BrokenCondition string               `json:"brokenCondition"`
 		DriverPath      string               `json:"driverPath"`
 		DriverCmd       string               `json:"driverCmd"`
+		Provider        string               `json:"provider"`
 		TargetURL       string               `json:"targetUrl"`
 		WebhookSecret   string               `json:"webhookSecret"`
 	}
@@ -466,6 +467,7 @@ func (s *Server) toolReplay(ctx context.Context, rawArgs json.RawMessage) map[st
 	drv, err := driver.Load(ctx, driver.LoadOptions{
 		DriverPath:    args.DriverPath,
 		DriverCmd:     args.DriverCmd,
+		Provider:      args.Provider,
 		TargetURL:     args.TargetURL,
 		WebhookSecret: args.WebhookSecret,
 	})
@@ -508,13 +510,20 @@ func (s *Server) toolGenerateTests(ctx context.Context, rawArgs json.RawMessage)
 	if meta != nil {
 		resolvedMeta = *meta
 	} else if driverPath != "" {
-		drv, err := driver.Load(ctx, driver.LoadOptions{DriverPath: driverPath})
+		drv, err := driver.Load(ctx, driver.LoadOptions{
+			DriverPath: driverPath,
+			Provider:   run.Provider,
+		})
 		if err != nil {
 			return toolError("load driver: " + err.Error())
 		}
 		resolvedMeta = drv.Meta()
 	} else {
-		resolvedMeta = driver.Metadata{Name: run.TargetName, IncludedCreditsPerCycle: 1000}
+		resolvedMeta = driver.Metadata{
+			Name:                    run.TargetName,
+			Provider:                run.Provider,
+			IncludedCreditsPerCycle: 1000,
+		}
 	}
 
 	outDir := args.OutputDir

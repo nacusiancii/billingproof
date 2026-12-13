@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nacusiancii/billingproof/internal/driver"
+	"github.com/nacusiancii/billingproof/internal/provider"
 	"github.com/nacusiancii/billingproof/internal/proxy"
 )
 
@@ -34,6 +35,13 @@ var defaultHTTPClient = &http.Client{
 	Timeout: 15 * time.Second,
 }
 
+func resolveProvider(explicit provider.Provider, meta driver.Metadata) (provider.Provider, error) {
+	if explicit != nil {
+		return explicit, nil
+	}
+	return provider.Get(meta.Provider)
+}
+
 func ExecuteTrace(
 	ctx context.Context,
 	steps []ChaosStep,
@@ -41,8 +49,23 @@ func ExecuteTrace(
 	shadowProxy proxy.Backend,
 	rng *RNG,
 ) (*TraceExecOutcome, error) {
+	prov, err := resolveProvider(nil, drv.Meta())
+	if err != nil {
+		return nil, err
+	}
+	return executeTraceWithProvider(ctx, steps, drv, prov, shadowProxy, rng)
+}
+
+func executeTraceWithProvider(
+	ctx context.Context,
+	steps []ChaosStep,
+	drv driver.Driver,
+	prov provider.Provider,
+	shadowProxy proxy.Backend,
+	rng *RNG,
+) (*TraceExecOutcome, error) {
 	meta := drv.Meta()
-	tenant := createFreshTenant(rng)
+	tenant := prov.NewTenant(rng.Float64)
 	creditsPerCycle := meta.IncludedCreditsPerCycle
 	if creditsPerCycle <= 0 {
 		creditsPerCycle = 1000
@@ -86,8 +109,21 @@ func ExecuteTrace(
 
 		switch step.Kind {
 		case StepWebhook:
+			canonEv := step.CanonicalEvent
+			if canonEv == "" && step.EventType != "" {
+				parsed, ok := prov.ParseEvent(step.EventType)
+				if !ok {
+					return nil, fmt.Errorf("unsupported %s webhook event type: %q", prov.Name(), step.EventType)
+				}
+				canonEv = parsed
+			}
+			wireEvent := step.EventType
+			if wireEvent == "" {
+				wireEvent = prov.EventName(canonEv)
+			}
+
 			if shadowProxy != nil && !step.Stale && step.TamperSignature == "" {
-				if step.EventType == "customer.subscription.deleted" {
+				if canonEv == provider.EventSubCanceled {
 					shadowProxy.SetCanonicalSubscription(proxy.ShadowSubscription{
 						ID:               tenant.SubscriptionID,
 						Customer:         tenant.CustomerID,
@@ -110,18 +146,26 @@ func ExecuteTrace(
 				}
 			}
 
-			payload, sigHeader, _, err := BuildSignedStripePayload(step, tenant, meta.WebhookSecret, creditsPerCycle, rng)
+			built, err := prov.BuildWebhook(provider.WebhookRequest{
+				Event:              canonEv,
+				ReplayKey:          step.ReplayKey,
+				TamperSignature:    step.TamperSignature,
+				AmountCents:        step.AmountCents,
+				PlanCredits:        step.PlanCredits,
+				CanonicalSubStatus: step.CanonicalSubStatus,
+				Stale:              step.Stale,
+			}, tenant, meta.WebhookSecret, creditsPerCycle, rng.Float64)
 			if err != nil {
 				return nil, err
 			}
 
-			req, err := http.NewRequestWithContext(ctx, http.MethodPost, meta.WebhookURL, bytes.NewReader(payload))
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, meta.WebhookURL, bytes.NewReader(built.Payload))
 			if err != nil {
 				return nil, err
 			}
 			req.Header.Set("Content-Type", "application/json")
-			if sigHeader != "" {
-				req.Header.Set("stripe-signature", sigHeader)
+			for k, v := range built.Headers {
+				req.Header.Set(k, v)
 			}
 
 			resp, err := defaultHTTPClient.Do(req)
@@ -135,9 +179,9 @@ func ExecuteTrace(
 
 			acct, _ := drv.ReadBillingState(ctx, tenant.CustomerID)
 			if acct.Status != prevStatus || step.Stale {
-				evLabel := step.EventType
+				evLabel := wireEvent
 				if step.Stale {
-					evLabel = step.EventType + " (delayed)"
+					evLabel = wireEvent + " (delayed)"
 				}
 				edges = append(edges, observedEdge{
 					From:  prevStatus,
@@ -225,10 +269,11 @@ func ExecuteTrace(
 }
 
 type ChaosRunOptions struct {
-	Driver driver.Driver
-	Proxy  proxy.Backend
-	Seed   uint32
-	Only   []InvariantID
+	Driver   driver.Driver
+	Provider provider.Provider
+	Proxy    proxy.Backend
+	Seed     uint32
+	Only     []InvariantID
 }
 
 type ChaosRunOutput struct {
@@ -243,7 +288,28 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 	drv := opts.Driver
 	shadowProxy := opts.Proxy
 	meta := drv.Meta()
+	prov, err := resolveProvider(opts.Provider, meta)
+	if err != nil {
+		return nil, err
+	}
 	rng := NewRNG(opts.Seed)
+
+	disp := prov.DisplayName()
+	sigHdr := prov.SignatureHeader()
+	evCheckout := prov.EventName(provider.EventCheckoutCompleted)
+	evInvoice := prov.EventName(provider.EventInvoicePaid)
+	evSubUpdated := prov.EventName(provider.EventSubUpdated)
+	evSubCanceled := prov.EventName(provider.EventSubCanceled)
+
+	webhookStep := func(id string, ev provider.CanonicalEvent, label string) ChaosStep {
+		return ChaosStep{
+			Kind:           StepWebhook,
+			ID:             id,
+			CanonicalEvent: ev,
+			EventType:      prov.EventName(ev),
+			Label:          label,
+		}
+	}
 
 	credits := meta.IncludedCreditsPerCycle
 	if credits <= 0 {
@@ -292,10 +358,10 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 	// 1. INV-SIG
 	if selectedSet[InvSig] {
 		weight := InvariantWeights[InvSig]
-		liveness, err := ExecuteTrace(ctx, []ChaosStep{
-			{Kind: StepWebhook, ID: "live_cs", EventType: "checkout.session.completed", Label: "checkout.session.completed (valid HMAC)"},
-			{Kind: StepWebhook, ID: "live_inv", EventType: "invoice.paid", Label: "invoice.paid (valid HMAC)"},
-		}, drv, shadowProxy, rng)
+		liveness, err := executeTraceWithProvider(ctx, []ChaosStep{
+			webhookStep("live_cs", provider.EventCheckoutCompleted, fmt.Sprintf("%s (valid HMAC)", evCheckout)),
+			webhookStep("live_inv", provider.EventInvoicePaid, fmt.Sprintf("%s (valid HMAC)", evInvoice)),
+		}, drv, prov, shadowProxy, rng)
 		if err != nil {
 			return nil, err
 		}
@@ -307,11 +373,13 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 			liveness.Snapshot.Status == "active" &&
 			liveness.Snapshot.IncludedCredits >= credits
 
-		forgeTrace := []ChaosStep{
-			{Kind: StepWebhook, ID: "forge_missing", EventType: "invoice.paid", Label: "invoice.paid (missing Stripe-Signature)", TamperSignature: "missing"},
-			{Kind: StepWebhook, ID: "forge_bad", EventType: "invoice.paid", Label: "invoice.paid (tampered Stripe-Signature)", TamperSignature: "invalid"},
-		}
-		forge, err := ExecuteTrace(ctx, forgeTrace, drv, shadowProxy, rng)
+		missingStep := webhookStep("forge_missing", provider.EventInvoicePaid, fmt.Sprintf("%s (missing %s)", evInvoice, sigHdr))
+		missingStep.TamperSignature = "missing"
+		badStep := webhookStep("forge_bad", provider.EventInvoicePaid, fmt.Sprintf("%s (tampered %s)", evInvoice, sigHdr))
+		badStep.TamperSignature = "invalid"
+		forgeTrace := []ChaosStep{missingStep, badStep}
+
+		forge, err := executeTraceWithProvider(ctx, forgeTrace, drv, prov, shadowProxy, rng)
 		if err != nil {
 			return nil, err
 		}
@@ -334,13 +402,13 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 		snap := liveness.Snapshot
 		if !passed {
 			leak = 100
-			detail = "Unauthenticated HTTP requests mutated billing state without a valid Stripe signature."
+			detail = fmt.Sprintf("Unauthenticated HTTP requests mutated billing state without a valid %s signature.", disp)
 			snap = forge.Snapshot
 			if !livenessOk {
-				headline = "Valid Stripe webhooks fail to activate paying customers"
+				headline = fmt.Sprintf("Valid %s webhooks fail to activate paying customers", disp)
 				observed = fmt.Sprintf("Happy-path liveness failed: statuses=%v, status=%s, credits=%d", liveness.WebhookStatuses, liveness.Snapshot.Status, liveness.Snapshot.IncludedCredits)
 			} else {
-				headline = "Anyone can forge fake Stripe webhooks and grant free credits"
+				headline = fmt.Sprintf("Anyone can forge fake %s webhooks and grant free credits", disp)
 			}
 		}
 
@@ -359,7 +427,7 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 			DDMinEvaluations:            0,
 			Expected:                    "Valid HMAC -> 200 active; missing/tampered HMAC -> 400 with 0 credits",
 			Observed:                    observed,
-			FixClassHint:                "Verify raw request body with stripe.webhooks.constructEvent(req.body, sig, secret) and return 400 on error.",
+			FixClassHint:                prov.FixHint(string(InvSig)),
 			CustomerSnapshot:            &snap,
 		})
 	}
@@ -367,10 +435,12 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 	// 2. INV-IDEM
 	if selectedSet[InvIdem] {
 		weight := InvariantWeights[InvIdem]
-		liveness, err := ExecuteTrace(ctx, []ChaosStep{
-			{Kind: StepWebhook, ID: "live_cs", EventType: "checkout.session.completed", Label: "checkout.session.completed"},
-			{Kind: StepWebhook, ID: "live_inv", EventType: "invoice.paid", Label: fmt.Sprintf("invoice.paid (%d credits)", credits), ReplayKey: "inv_1"},
-		}, drv, shadowProxy, rng)
+		liveInv := webhookStep("live_inv", provider.EventInvoicePaid, fmt.Sprintf("%s (%d credits)", evInvoice, credits))
+		liveInv.ReplayKey = "inv_1"
+		liveness, err := executeTraceWithProvider(ctx, []ChaosStep{
+			webhookStep("live_cs", provider.EventCheckoutCompleted, evCheckout),
+			liveInv,
+		}, drv, prov, shadowProxy, rng)
 		if err != nil {
 			return nil, err
 		}
@@ -378,23 +448,30 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 		livenessOk := liveness.Snapshot.Status == "active" && liveness.Snapshot.IncludedCredits == credits
 
 		extraRetries := 2 + rng.Intn(2)
+		csInit := webhookStep("cs_1", provider.EventCheckoutCompleted, evCheckout)
+		csInit.ReplayKey = "cs_init"
+		updNoise := webhookStep("upd_noise", provider.EventSubUpdated, fmt.Sprintf("%s (active)", evSubUpdated))
+		updNoise.CanonicalSubStatus = "active"
+		inv1 := webhookStep("inv_1", provider.EventInvoicePaid, fmt.Sprintf("%s (evt_1)", evInvoice))
+		inv1.ReplayKey = "inv_retry"
+
 		chaoticTrace := []ChaosStep{
-			{Kind: StepWebhook, ID: "cs_1", EventType: "checkout.session.completed", Label: "checkout.session.completed", ReplayKey: "cs_init"},
-			{Kind: StepWebhook, ID: "upd_noise", EventType: "customer.subscription.updated", Label: "customer.subscription.updated (active)", CanonicalSubStatus: "active"},
-			{Kind: StepWebhook, ID: "inv_1", EventType: "invoice.paid", Label: "invoice.paid (evt_1)", ReplayKey: "inv_retry"},
+			csInit,
+			updNoise,
+			inv1,
 			{Kind: StepSetOnDemand, ID: "noise_od", Label: "toggle on-demand off", Enabled: false},
 		}
 		for i := 0; i < extraRetries; i++ {
-			chaoticTrace = append(chaoticTrace, ChaosStep{
-				Kind:      StepWebhook,
-				ID:        fmt.Sprintf("inv_retry_%d", i+2),
-				EventType: "invoice.paid",
-				Label:     fmt.Sprintf("invoice.paid RETRY #%d (same evt_1)", i+2),
-				ReplayKey: "inv_retry",
-			})
+			retryStep := webhookStep(
+				fmt.Sprintf("inv_retry_%d", i+2),
+				provider.EventInvoicePaid,
+				fmt.Sprintf("%s RETRY #%d (same evt_1)", evInvoice, i+2),
+			)
+			retryStep.ReplayKey = "inv_retry"
+			chaoticTrace = append(chaoticTrace, retryStep)
 		}
 
-		initialOut, err := ExecuteTrace(ctx, chaoticTrace, drv, shadowProxy, rng)
+		initialOut, err := executeTraceWithProvider(ctx, chaoticTrace, drv, prov, shadowProxy, rng)
 		if err != nil {
 			return nil, err
 		}
@@ -408,7 +485,7 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 
 		if livenessOk && brokeIdem {
 			shrunk, err := DDMin(ctx, chaoticTrace, func(ctx context.Context, cand []ChaosStep) (bool, error) {
-				out, err := ExecuteTrace(ctx, cand, drv, shadowProxy, rng)
+				out, err := executeTraceWithProvider(ctx, cand, drv, prov, shadowProxy, rng)
 				if err != nil {
 					return false, err
 				}
@@ -420,7 +497,7 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 			}
 			minimalTrace = shrunk.MinimalTrace
 			ddminEvals = shrunk.Evaluations
-			reproOut, err := ExecuteTrace(ctx, minimalTrace, drv, shadowProxy, rng)
+			reproOut, err := executeTraceWithProvider(ctx, minimalTrace, drv, prov, shadowProxy, rng)
 			if err != nil {
 				return nil, err
 			}
@@ -434,13 +511,13 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 			extraCredits = 0
 		}
 
-		headline := "Stripe webhook retries never double-grant credits"
-		detail := fmt.Sprintf("Replaying the same invoice.paid event ID leaves credit balance unchanged at %d.", credits)
+		headline := fmt.Sprintf("%s webhook retries never double-grant credits", disp)
+		detail := fmt.Sprintf("Replaying the same %s event ID leaves credit balance unchanged at %d.", evInvoice, credits)
 		leak := 0.0
 		observed := fmt.Sprintf("includedCredits === %d (+%d duplicate credits)", finalSnap.IncludedCredits, extraCredits)
 		if !passed {
 			leak = round2(float64(extraCredits*unitCents) / 100.0)
-			detail = fmt.Sprintf("Stripe guarantees at-least-once delivery. Each retry added unbilled credits ($%.2f leak).", leak)
+			detail = fmt.Sprintf("%s guarantees at-least-once delivery. Each retry added unbilled credits ($%.2f leak).", disp, leak)
 			if !livenessOk {
 				headline = fmt.Sprintf("First paid invoice failed to grant %d included credits", credits)
 				observed = fmt.Sprintf("Liveness failed: status=%s, includedCredits=%d", liveness.Snapshot.Status, liveness.Snapshot.IncludedCredits)
@@ -462,9 +539,9 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 			RawTraceLength:              len(chaoticTrace),
 			ShrunkTraceLength:           len(minimalTrace),
 			DDMinEvaluations:            ddminEvals,
-			Expected:                    fmt.Sprintf("includedCredits === %d after replaying identical invoice.paid event ID", credits),
+			Expected:                    fmt.Sprintf("includedCredits === %d after replaying identical %s event ID", credits, evInvoice),
 			Observed:                    observed,
-			FixClassHint:                "Persist processed Stripe event.id (and/or invoice.id) in an idempotency store and short-circuit duplicate deliveries before mutating credits.",
+			FixClassHint:                prov.FixHint(string(InvIdem)),
 			CustomerSnapshot:            &finalSnap,
 		})
 	}
@@ -472,11 +549,13 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 	// 3. INV-MONO
 	if selectedSet[InvMono] {
 		weight := InvariantWeights[InvMono]
-		liveness, err := ExecuteTrace(ctx, []ChaosStep{
-			{Kind: StepWebhook, ID: "m_cs", EventType: "checkout.session.completed", Label: "checkout.session.completed"},
-			{Kind: StepWebhook, ID: "m_inv", EventType: "invoice.paid", Label: "invoice.paid"},
-			{Kind: StepWebhook, ID: "m_del", EventType: "customer.subscription.deleted", Label: "customer.subscription.deleted", CanonicalSubStatus: "canceled"},
-		}, drv, shadowProxy, rng)
+		mDel := webhookStep("m_del", provider.EventSubCanceled, evSubCanceled)
+		mDel.CanonicalSubStatus = "canceled"
+		liveness, err := executeTraceWithProvider(ctx, []ChaosStep{
+			webhookStep("m_cs", provider.EventCheckoutCompleted, evCheckout),
+			webhookStep("m_inv", provider.EventInvoicePaid, evInvoice),
+			mDel,
+		}, drv, prov, shadowProxy, rng)
 		if err != nil {
 			return nil, err
 		}
@@ -488,16 +567,21 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 		if credits < sampleUse {
 			sampleUse = credits
 		}
+		mUpd := webhookStep("m_upd", provider.EventSubUpdated, fmt.Sprintf("%s (active)", evSubUpdated))
+		mUpd.CanonicalSubStatus = "active"
+		mStaleInv := webhookStep("m_stale_inv", provider.EventInvoicePaid, fmt.Sprintf("%s (delayed from earlier cycle)", evInvoice))
+		mStaleInv.Stale = true
+
 		chaoticTrace := []ChaosStep{
-			{Kind: StepWebhook, ID: "m_cs", EventType: "checkout.session.completed", Label: "checkout.session.completed"},
-			{Kind: StepWebhook, ID: "m_inv1", EventType: "invoice.paid", Label: "invoice.paid (initial)"},
-			{Kind: StepWebhook, ID: "m_upd", EventType: "customer.subscription.updated", Label: "customer.subscription.updated (active)", CanonicalSubStatus: "active"},
+			webhookStep("m_cs", provider.EventCheckoutCompleted, evCheckout),
+			webhookStep("m_inv1", provider.EventInvoicePaid, fmt.Sprintf("%s (initial)", evInvoice)),
+			mUpd,
 			{Kind: StepGenerate, ID: "m_gen_ok", Label: fmt.Sprintf("Consume %d units while active", sampleUse), Units: sampleUse},
-			{Kind: StepWebhook, ID: "m_del", EventType: "customer.subscription.deleted", Label: "customer.subscription.deleted", CanonicalSubStatus: "canceled"},
-			{Kind: StepWebhook, ID: "m_stale_inv", EventType: "invoice.paid", Label: "invoice.paid (delayed from earlier cycle)", Stale: true},
+			mDel,
+			mStaleInv,
 		}
 
-		initialOut, err := ExecuteTrace(ctx, chaoticTrace, drv, shadowProxy, rng)
+		initialOut, err := executeTraceWithProvider(ctx, chaoticTrace, drv, prov, shadowProxy, rng)
 		if err != nil {
 			return nil, err
 		}
@@ -513,7 +597,7 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 			shrunk, err := DDMin(ctx, chaoticTrace, func(ctx context.Context, cand []ChaosStep) (bool, error) {
 				hasCancel := false
 				for _, s := range cand {
-					if s.Kind == StepWebhook && s.EventType == "customer.subscription.deleted" {
+					if s.Kind == StepWebhook && s.CanonicalEvent == provider.EventSubCanceled {
 						hasCancel = true
 						break
 					}
@@ -521,7 +605,7 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 				if !hasCancel {
 					return false, nil
 				}
-				out, err := ExecuteTrace(ctx, cand, drv, shadowProxy, rng)
+				out, err := executeTraceWithProvider(ctx, cand, drv, prov, shadowProxy, rng)
 				if err != nil {
 					return false, err
 				}
@@ -533,7 +617,7 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 			}
 			minimalTrace = shrunk.MinimalTrace
 			ddminEvals = shrunk.Evaluations
-			reproOut, err := ExecuteTrace(ctx, minimalTrace, drv, shadowProxy, rng)
+			reproOut, err := executeTraceWithProvider(ctx, minimalTrace, drv, prov, shadowProxy, rng)
 			if err != nil {
 				return nil, err
 			}
@@ -548,12 +632,12 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 		observed := fmt.Sprintf("status flipped back to '%s' with %d credits", finalSnap.Status, finalSnap.IncludedCredits)
 		if !passed {
 			leak = 29
-			detail = "An out-of-order invoice.paid arriving after cancellation flipped the customer back to active with fresh credits."
+			detail = fmt.Sprintf("An out-of-order %s arriving after cancellation flipped the customer back to active with fresh credits.", evInvoice)
 			if !livenessOk {
 				headline = "Subscription cancellation never moved account to canceled state"
 				observed = fmt.Sprintf("Liveness failed: status after delete was '%s'", liveness.Snapshot.Status)
 			} else {
-				headline = "Delayed invoice.paid resurrected a canceled customer back to Active"
+				headline = fmt.Sprintf("Delayed %s resurrected a canceled customer back to Active", evInvoice)
 			}
 		} else {
 			observed = fmt.Sprintf("status remained '%s'", finalSnap.Status)
@@ -572,9 +656,9 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 			RawTraceLength:              len(chaoticTrace),
 			ShrunkTraceLength:           len(minimalTrace),
 			DDMinEvaluations:            ddminEvals,
-			Expected:                    "status === 'canceled' remains terminal after delayed invoice.paid",
+			Expected:                    fmt.Sprintf("status === 'canceled' remains terminal after delayed %s", evInvoice),
 			Observed:                    observed,
-			FixClassHint:                "Guard terminal states (never transition canceled -> active from invoice.paid) OR re-fetch canonical state via stripe.subscriptions.retrieve(subId).",
+			FixClassHint:                prov.FixHint(string(InvMono)),
 			CustomerSnapshot:            &finalSnap,
 		})
 	}
@@ -593,11 +677,11 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 			useUnits = meta.CreditUnitStep
 		}
 
-		liveness, err := ExecuteTrace(ctx, []ChaosStep{
-			{Kind: StepWebhook, ID: "r_cs", EventType: "checkout.session.completed", Label: "checkout.session.completed"},
-			{Kind: StepWebhook, ID: "r_inv", EventType: "invoice.paid", Label: "invoice.paid"},
+		liveness, err := executeTraceWithProvider(ctx, []ChaosStep{
+			webhookStep("r_cs", provider.EventCheckoutCompleted, evCheckout),
+			webhookStep("r_inv", provider.EventInvoicePaid, evInvoice),
 			{Kind: StepGenerate, ID: "r_gen_live", Label: fmt.Sprintf("Consume %d units while active", useUnits), Units: useUnits},
-		}, drv, shadowProxy, rng)
+		}, drv, prov, shadowProxy, rng)
 		if err != nil {
 			return nil, err
 		}
@@ -605,15 +689,17 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 		livenessOk := liveness.Snapshot.Status == "active" &&
 			liveness.Snapshot.LastGenerateAllowed != nil && *liveness.Snapshot.LastGenerateAllowed
 
+		rDel := webhookStep("r_del", provider.EventSubCanceled, evSubCanceled)
+		rDel.CanonicalSubStatus = "canceled"
 		chaoticTrace := []ChaosStep{
-			{Kind: StepWebhook, ID: "r_cs", EventType: "checkout.session.completed", Label: "checkout.session.completed"},
-			{Kind: StepWebhook, ID: "r_inv", EventType: "invoice.paid", Label: fmt.Sprintf("invoice.paid (%d credits)", credits)},
+			webhookStep("r_cs", provider.EventCheckoutCompleted, evCheckout),
+			webhookStep("r_inv", provider.EventInvoicePaid, fmt.Sprintf("%s (%d credits)", evInvoice, credits)),
 			{Kind: StepGenerate, ID: "r_gen1", Label: fmt.Sprintf("Consume %d units while active", useUnits), Units: useUnits},
-			{Kind: StepWebhook, ID: "r_del", EventType: "customer.subscription.deleted", Label: "customer.subscription.deleted", CanonicalSubStatus: "canceled"},
+			rDel,
 			{Kind: StepGenerate, ID: "r_gen_after_cancel", Label: fmt.Sprintf("Consume %d units AFTER cancel", useUnits), Units: useUnits},
 		}
 
-		initialOut, err := ExecuteTrace(ctx, chaoticTrace, drv, shadowProxy, rng)
+		initialOut, err := executeTraceWithProvider(ctx, chaoticTrace, drv, prov, shadowProxy, rng)
 		if err != nil {
 			return nil, err
 		}
@@ -630,7 +716,7 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 			shrunk, err := DDMin(ctx, chaoticTrace, func(ctx context.Context, cand []ChaosStep) (bool, error) {
 				hasDel := false
 				for _, s := range cand {
-					if s.Kind == StepWebhook && s.EventType == "customer.subscription.deleted" {
+					if s.Kind == StepWebhook && s.CanonicalEvent == provider.EventSubCanceled {
 						hasDel = true
 						break
 					}
@@ -643,7 +729,7 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 						return false, nil
 					}
 				}
-				out, err := ExecuteTrace(ctx, cand, drv, shadowProxy, rng)
+				out, err := executeTraceWithProvider(ctx, cand, drv, prov, shadowProxy, rng)
 				if err != nil {
 					return false, err
 				}
@@ -656,7 +742,7 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 			}
 			minimalTrace = shrunk.MinimalTrace
 			ddminEvals = shrunk.Evaluations
-			reproOut, err := ExecuteTrace(ctx, minimalTrace, drv, shadowProxy, rng)
+			reproOut, err := executeTraceWithProvider(ctx, minimalTrace, drv, prov, shadowProxy, rng)
 			if err != nil {
 				return nil, err
 			}
@@ -666,7 +752,7 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 
 		passed := livenessOk && !revokeBroken
 		headline := "Canceled customers immediately lose usage access and remaining credits"
-		detail := "Once customer.subscription.deleted fires, usage is blocked (402/403) and remaining included credits drop to 0."
+		detail := fmt.Sprintf("Once %s fires, usage is blocked (402/403) and remaining included credits drop to 0.", evSubCanceled)
 		leak := 0.0
 		var observed string
 		if !livenessOk {
@@ -690,7 +776,7 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 					detail = "Subscription status flipped to canceled, but leftover included credits still let the churned user consume usage."
 				} else {
 					headline = fmt.Sprintf("Canceled subscription left %d unrevoked included credits on the account", finalSnap.IncludedCredits)
-					detail = "Usage was blocked, but customer.subscription.deleted left remaining includedCredits > 0 instead of revoking them cleanly."
+					detail = fmt.Sprintf("Usage was blocked, but %s left remaining includedCredits > 0 instead of revoking them cleanly.", evSubCanceled)
 				}
 			}
 		}
@@ -708,9 +794,9 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 			RawTraceLength:              len(chaoticTrace),
 			ShrunkTraceLength:           len(minimalTrace),
 			DDMinEvaluations:            ddminEvals,
-			Expected:                    "After customer.subscription.deleted: usage returns 402/403 AND includedCredits === 0",
+			Expected:                    fmt.Sprintf("After %s: usage returns 402/403 AND includedCredits === 0", evSubCanceled),
 			Observed:                    observed,
-			FixClassHint:                "Revoke entitlement on customer.subscription.deleted (zero includedCredits) AND enforce account.status === 'active' in usage routes.",
+			FixClassHint:                prov.FixHint(string(InvRevoke)),
 			CustomerSnapshot:            &finalSnap,
 		})
 	}
@@ -734,13 +820,13 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 		livenessOk := true
 		livenessObserved := ""
 		if meta.SupportsOnDemand {
-			liveness, err := ExecuteTrace(ctx, []ChaosStep{
-				{Kind: StepWebhook, ID: "ov_l_cs", EventType: "checkout.session.completed", Label: "checkout.session.completed"},
-				{Kind: StepWebhook, ID: "ov_l_inv", EventType: "invoice.paid", Label: fmt.Sprintf("invoice.paid (%d credits)", credits)},
+			liveness, err := executeTraceWithProvider(ctx, []ChaosStep{
+				webhookStep("ov_l_cs", provider.EventCheckoutCompleted, evCheckout),
+				webhookStep("ov_l_inv", provider.EventInvoicePaid, fmt.Sprintf("%s (%d credits)", evInvoice, credits)),
 				{Kind: StepSetOnDemand, ID: "ov_l_on", Label: "Turn ON on-demand overages", Enabled: true},
 				{Kind: StepGenerate, ID: "ov_l_use1", Label: fmt.Sprintf("Use all %d included credits", credits), Units: credits},
 				{Kind: StepGenerate, ID: "ov_l_use2", Label: fmt.Sprintf("Use %d on-demand overage credits", overageSample), Units: overageSample},
-			}, drv, shadowProxy, rng)
+			}, drv, prov, shadowProxy, rng)
 			if err != nil {
 				return nil, err
 			}
@@ -756,11 +842,11 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 			if sampleUse > credits {
 				sampleUse = credits
 			}
-			liveness, err := ExecuteTrace(ctx, []ChaosStep{
-				{Kind: StepWebhook, ID: "ov_l_cs", EventType: "checkout.session.completed", Label: "checkout.session.completed"},
-				{Kind: StepWebhook, ID: "ov_l_inv", EventType: "invoice.paid", Label: fmt.Sprintf("invoice.paid (%d credits)", credits)},
+			liveness, err := executeTraceWithProvider(ctx, []ChaosStep{
+				webhookStep("ov_l_cs", provider.EventCheckoutCompleted, evCheckout),
+				webhookStep("ov_l_inv", provider.EventInvoicePaid, fmt.Sprintf("%s (%d credits)", evInvoice, credits)),
 				{Kind: StepGenerate, ID: "ov_l_use1", Label: fmt.Sprintf("Use %d included credits", sampleUse), Units: sampleUse},
-			}, drv, shadowProxy, rng)
+			}, drv, prov, shadowProxy, rng)
 			if err != nil {
 				return nil, err
 			}
@@ -770,13 +856,13 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 		}
 
 		optOutTrace := []ChaosStep{
-			{Kind: StepWebhook, ID: "ov_cs", EventType: "checkout.session.completed", Label: "checkout.session.completed"},
-			{Kind: StepWebhook, ID: "ov_inv", EventType: "invoice.paid", Label: fmt.Sprintf("invoice.paid (%d credits)", credits)},
+			webhookStep("ov_cs", provider.EventCheckoutCompleted, evCheckout),
+			webhookStep("ov_inv", provider.EventInvoicePaid, fmt.Sprintf("%s (%d credits)", evInvoice, credits)),
 			{Kind: StepSetOnDemand, ID: "ov_off", Label: "On-demand toggle OFF", Enabled: false},
 			{Kind: StepGenerate, ID: "ov_exhaust", Label: fmt.Sprintf("Use %d included credits", credits), Units: credits},
 			{Kind: StepGenerate, ID: "ov_burst", Label: fmt.Sprintf("Attempt %d extra credits", overageBurst), Units: overageBurst},
 		}
-		optOutOutcome, err := ExecuteTrace(ctx, optOutTrace, drv, shadowProxy, rng)
+		optOutOutcome, err := executeTraceWithProvider(ctx, optOutTrace, drv, prov, shadowProxy, rng)
 		if err != nil {
 			return nil, err
 		}
@@ -801,13 +887,13 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 		}
 
 		for t := 0; t < optOutTrials; t++ {
-			raceOut, err := ExecuteTrace(ctx, []ChaosStep{
-				{Kind: StepWebhook, ID: "rc_cs", EventType: "checkout.session.completed", Label: "checkout.session.completed"},
-				{Kind: StepWebhook, ID: "rc_inv", EventType: "invoice.paid", Label: fmt.Sprintf("invoice.paid (%d credits)", credits)},
+			raceOut, err := executeTraceWithProvider(ctx, []ChaosStep{
+				webhookStep("rc_cs", provider.EventCheckoutCompleted, evCheckout),
+				webhookStep("rc_inv", provider.EventInvoicePaid, fmt.Sprintf("%s (%d credits)", evInvoice, credits)),
 				{Kind: StepSetOnDemand, ID: "rc_off", Label: "On-demand toggle OFF", Enabled: false},
 				{Kind: StepGenerate, ID: "rc_almost", Label: fmt.Sprintf("Use %d included credits (%d left)", preFill, step), Units: preFill},
 				{Kind: StepGenerateConcurrent, ID: "rc_par", Label: fmt.Sprintf("4 parallel usage requests (%d %s each)", step, unitWord), Parallel: 4, UnitsEach: step},
-			}, drv, shadowProxy, rng)
+			}, drv, prov, shadowProxy, rng)
 			if err != nil {
 				return nil, err
 			}
@@ -832,13 +918,13 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 		if meta.SupportsOnDemand && livenessOk {
 			expectedOverage := 3 * step
 			for t := 0; t < optInTrials; t++ {
-				optInRace, err := ExecuteTrace(ctx, []ChaosStep{
-					{Kind: StepWebhook, ID: "rci_cs", EventType: "checkout.session.completed", Label: "checkout.session.completed"},
-					{Kind: StepWebhook, ID: "rci_inv", EventType: "invoice.paid", Label: fmt.Sprintf("invoice.paid (%d credits)", credits)},
+				optInRace, err := executeTraceWithProvider(ctx, []ChaosStep{
+					webhookStep("rci_cs", provider.EventCheckoutCompleted, evCheckout),
+					webhookStep("rci_inv", provider.EventInvoicePaid, fmt.Sprintf("%s (%d credits)", evInvoice, credits)),
 					{Kind: StepSetOnDemand, ID: "rci_on", Label: "On-demand toggle ON", Enabled: true},
 					{Kind: StepGenerate, ID: "rci_almost", Label: fmt.Sprintf("Use %d included credits (%d left)", preFill, step), Units: preFill},
 					{Kind: StepGenerateConcurrent, ID: "rci_par", Label: fmt.Sprintf("4 parallel requests straddling limit (%d each)", step), Parallel: 4, UnitsEach: step},
-				}, drv, shadowProxy, rng)
+				}, drv, prov, shadowProxy, rng)
 				if err != nil {
 					return nil, err
 				}
@@ -888,7 +974,7 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 				leak = 4.5
 			} else if chargedWithoutOptIn {
 				headline = fmt.Sprintf("Charged $%.2f in overages while on-demand toggle was OFF", overageDollars)
-				detail = "The customer kept on-demand billing OFF, yet requests past included credits succeeded and emitted Stripe meter charges."
+				detail = fmt.Sprintf("The customer kept on-demand billing OFF, yet requests past included credits succeeded and emitted %s meter charges.", disp)
 				observed = fmt.Sprintf("onDemandOptIn=false got HTTP %s and billed %d overage units ($%.2f)", fmtIntPtr(optOutOutcome.Snapshot.LastGenerateStatus), optOutOutcome.Snapshot.OverageUnitsBilled, overageDollars)
 				leak = round2(overageDollars)
 			} else if concurrencyFailures > 0 {
@@ -903,8 +989,8 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 				observed = fmt.Sprintf("Opt-out concurrency race failed %d/%d trials (balance=%d, overage=%d)", concurrencyFailures, optOutTrials, bal, ov)
 				leak = 4.5
 			} else {
-				headline = fmt.Sprintf("Concurrent opt-in requests mis-metered Stripe overages (%d/%d trials)", optInRaceFailures, optInTrials)
-				detail = "Concurrent opt-in requests straddling the included credit boundary read stale balance before an await and mis-reported overage units to Stripe."
+				headline = fmt.Sprintf("Concurrent opt-in requests mis-metered %s overages (%d/%d trials)", disp, optInRaceFailures, optInTrials)
+				detail = fmt.Sprintf("Concurrent opt-in requests straddling the included credit boundary read stale balance before an await and mis-reported overage units to %s.", disp)
 				ov := 0
 				if lastRaceSnap != nil {
 					ov = lastRaceSnap.OverageUnitsBilled
@@ -940,7 +1026,7 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 			DDMinEvaluations:            0,
 			Expected:                    fmt.Sprintf("onDemandOptIn=true -> 200 & exact overage metered; onDemandOptIn=false -> 402 & 0 overage; 4 parallel at balance=%d -> atomic accounting", step),
 			Observed:                    observed,
-			FixClassHint:                "Check account.onDemandOptIn === true before emitting Stripe meter events (return 402 if false), AND atomically reserve/decrement credits synchronously BEFORE any await.",
+			FixClassHint:                prov.FixHint(string(InvOverage)),
 			CustomerSnapshot:            &snap,
 			ConcurrencyTrials: &ConcurrencyTrials{
 				Trials:   totalTrials,
@@ -952,22 +1038,24 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 	// 6. INV-COMMUTE
 	if selectedSet[InvCommute] {
 		weight := InvariantWeights[InvCommute]
-		normalOrder, err := ExecuteTrace(ctx, []ChaosStep{
-			{Kind: StepWebhook, ID: "c_cs", EventType: "checkout.session.completed", Label: "checkout.session.completed"},
-			{Kind: StepWebhook, ID: "c_inv", EventType: "invoice.paid", Label: fmt.Sprintf("invoice.paid (%d credits)", credits)},
-		}, drv, shadowProxy, rng)
+		normalOrder, err := executeTraceWithProvider(ctx, []ChaosStep{
+			webhookStep("c_cs", provider.EventCheckoutCompleted, evCheckout),
+			webhookStep("c_inv", provider.EventInvoicePaid, fmt.Sprintf("%s (%d credits)", evInvoice, credits)),
+		}, drv, prov, shadowProxy, rng)
 		if err != nil {
 			return nil, err
 		}
 		totalTransitions += normalOrder.TransitionsExecuted
 		livenessOk := normalOrder.Snapshot.Status == "active" && normalOrder.Snapshot.IncludedCredits == credits
 
+		cUpd := webhookStep("c_upd_mid", provider.EventSubUpdated, fmt.Sprintf("%s (active)", evSubUpdated))
+		cUpd.CanonicalSubStatus = "active"
 		reversedTrace := []ChaosStep{
-			{Kind: StepWebhook, ID: "c_inv_first", EventType: "invoice.paid", Label: "invoice.paid (arrives 1st)"},
-			{Kind: StepWebhook, ID: "c_upd_mid", EventType: "customer.subscription.updated", Label: "customer.subscription.updated (active)", CanonicalSubStatus: "active"},
-			{Kind: StepWebhook, ID: "c_cs_second", EventType: "checkout.session.completed", Label: "checkout.session.completed (arrives 2nd)"},
+			webhookStep("c_inv_first", provider.EventInvoicePaid, fmt.Sprintf("%s (arrives 1st)", evInvoice)),
+			cUpd,
+			webhookStep("c_cs_second", provider.EventCheckoutCompleted, fmt.Sprintf("%s (arrives 2nd)", evCheckout)),
 		}
-		reversedOut, err := ExecuteTrace(ctx, reversedTrace, drv, shadowProxy, rng)
+		reversedOut, err := executeTraceWithProvider(ctx, reversedTrace, drv, prov, shadowProxy, rng)
 		if err != nil {
 			return nil, err
 		}
@@ -986,17 +1074,17 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 				hasInv := false
 				hasCs := false
 				for _, s := range cand {
-					if s.Kind == StepWebhook && s.EventType == "invoice.paid" {
+					if s.Kind == StepWebhook && s.CanonicalEvent == provider.EventInvoicePaid {
 						hasInv = true
 					}
-					if s.Kind == StepWebhook && s.EventType == "checkout.session.completed" {
+					if s.Kind == StepWebhook && s.CanonicalEvent == provider.EventCheckoutCompleted {
 						hasCs = true
 					}
 				}
 				if !hasInv || !hasCs {
 					return false, nil
 				}
-				out, err := ExecuteTrace(ctx, cand, drv, shadowProxy, rng)
+				out, err := executeTraceWithProvider(ctx, cand, drv, prov, shadowProxy, rng)
 				if err != nil {
 					return false, err
 				}
@@ -1009,7 +1097,7 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 			}
 			minimalTrace = shrunk.MinimalTrace
 			ddminEvals = shrunk.Evaluations
-			reproOut, err := ExecuteTrace(ctx, minimalTrace, drv, shadowProxy, rng)
+			reproOut, err := executeTraceWithProvider(ctx, minimalTrace, drv, prov, shadowProxy, rng)
 			if err != nil {
 				return nil, err
 			}
@@ -1018,13 +1106,13 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 		}
 
 		passed := livenessOk && !diverged
-		headline := "Out-of-order Stripe signup webhooks never strand paying customers"
-		detail := fmt.Sprintf("Whether invoice.paid arrives before or after checkout.session.completed, the customer ends up active with %d credits.", credits)
+		headline := fmt.Sprintf("Out-of-order %s signup webhooks never strand paying customers", disp)
+		detail := fmt.Sprintf("Whether %s arrives before or after %s, the customer ends up active with %d credits.", evInvoice, evCheckout, credits)
 		leak := 0.0
 		observed := fmt.Sprintf("Reversed order produced status='%s', includedCredits=%d", finalSnap.Status, finalSnap.IncludedCredits)
 		if !passed {
 			leak = 29
-			detail = "Stripe does not guarantee event ordering. When invoice.paid arrived first, checkout.session.completed wiped credits back to 0."
+			detail = fmt.Sprintf("%s does not guarantee event ordering. When %s arrived first, %s wiped credits back to 0.", disp, evInvoice, evCheckout)
 			if !livenessOk {
 				headline = fmt.Sprintf("Standard signup sequence did not reach active + %d credits", credits)
 				observed = fmt.Sprintf("Happy-path failed: status=%s, credits=%d", normalOrder.Snapshot.Status, normalOrder.Snapshot.IncludedCredits)
@@ -1046,9 +1134,9 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 			RawTraceLength:              len(reversedTrace),
 			ShrunkTraceLength:           len(minimalTrace),
 			DDMinEvaluations:            ddminEvals,
-			Expected:                    fmt.Sprintf("Reversed [invoice.paid, checkout.session.completed] converges to status='active', includedCredits=%d", credits),
+			Expected:                    fmt.Sprintf("Reversed [%s, %s] converges to status='active', includedCredits=%d", evInvoice, evCheckout, credits),
 			Observed:                    observed,
-			FixClassHint:                "Upsert the customer record in both checkout.session.completed and invoice.paid, and never reset includedCredits=0 inside checkout.session.completed.",
+			FixClassHint:                prov.FixHint(string(InvCommute)),
 			CustomerSnapshot:            &finalSnap,
 		})
 	}
@@ -1077,6 +1165,7 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 type VerifyOptions struct {
 	Version     string
 	Driver      driver.Driver
+	Provider    provider.Provider
 	Proxy       proxy.Backend
 	Seed        uint32
 	Only        []InvariantID
@@ -1085,6 +1174,10 @@ type VerifyOptions struct {
 
 func Verify(ctx context.Context, opts VerifyOptions) (*VerificationRun, error) {
 	started := time.Now()
+	prov, err := resolveProvider(opts.Provider, opts.Driver.Meta())
+	if err != nil {
+		return nil, err
+	}
 	runID := "run_" + randHexBytes(4)
 	seed := opts.Seed
 	if seed == 0 {
@@ -1092,10 +1185,11 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerificationRun, error) {
 	}
 
 	chaos, err := RunChaosVerification(ctx, ChaosRunOptions{
-		Driver: opts.Driver,
-		Proxy:  opts.Proxy,
-		Seed:   seed,
-		Only:   opts.Only,
+		Driver:   opts.Driver,
+		Provider: prov,
+		Proxy:    opts.Proxy,
+		Seed:     seed,
+		Only:     opts.Only,
 	})
 	if err != nil {
 		return nil, err
@@ -1108,9 +1202,10 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerificationRun, error) {
 	if len(opts.Only) == 0 && chaos.Score == chaos.MaxScore {
 		hs := RandomSeed(1_000_000, 9_999_999)
 		heldOut, err := RunChaosVerification(ctx, ChaosRunOptions{
-			Driver: opts.Driver,
-			Proxy:  opts.Proxy,
-			Seed:   hs,
+			Driver:   opts.Driver,
+			Provider: prov,
+			Proxy:    opts.Proxy,
+			Seed:     hs,
 		})
 		if err != nil {
 			return nil, err
@@ -1159,6 +1254,7 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerificationRun, error) {
 		RunID:               runID,
 		Timestamp:           time.Now().UTC().Format(time.RFC3339),
 		TargetName:          targetName,
+		Provider:            prov.Name(),
 		SummaryLine:         summaryLine,
 		Seed:                seed,
 		HeldOutSeed:         heldOutSeed,
@@ -1182,6 +1278,21 @@ func ReplayAndShrinkIncident(
 	drv driver.Driver,
 	shadowProxy proxy.Backend,
 ) (*ReplayResult, error) {
+	prov, err := resolveProvider(nil, drv.Meta())
+	if err != nil {
+		return nil, err
+	}
+	return replayAndShrinkWithProvider(ctx, events, condition, drv, prov, shadowProxy)
+}
+
+func replayAndShrinkWithProvider(
+	ctx context.Context,
+	events []ReplayEvent,
+	condition string,
+	drv driver.Driver,
+	prov provider.Provider,
+	shadowProxy proxy.Backend,
+) (*ReplayResult, error) {
 	rng := NewRNG(RandomSeed(10_000, 99_999))
 	credits := drv.Meta().IncludedCreditsPerCycle
 	if credits <= 0 {
@@ -1190,7 +1301,12 @@ func ReplayAndShrinkIncident(
 
 	steps := make([]ChaosStep, len(events))
 	for i, e := range events {
-		label := e.EventType
+		canonEv, ok := prov.ParseEvent(e.EventType)
+		if !ok {
+			return nil, fmt.Errorf("unsupported %s replay eventType %q (expected one of: %s)", prov.Name(), e.EventType, strings.Join(prov.ReplayEventNames(), ", "))
+		}
+		wireEvent := prov.EventName(canonEv)
+		label := wireEvent
 		if e.Stale {
 			label += " (delayed)"
 		}
@@ -1198,13 +1314,14 @@ func ReplayAndShrinkIncident(
 			label += fmt.Sprintf(" [%s]", e.ReplayKey)
 		}
 		canonical := "active"
-		if e.EventType == "customer.subscription.deleted" {
+		if canonEv == provider.EventSubCanceled {
 			canonical = "canceled"
 		}
 		steps[i] = ChaosStep{
 			Kind:               StepWebhook,
 			ID:                 fmt.Sprintf("inc_%d", i),
-			EventType:          e.EventType,
+			CanonicalEvent:     canonEv,
+			EventType:          wireEvent,
 			Label:              label,
 			ReplayKey:          e.ReplayKey,
 			Stale:              e.Stale,
@@ -1216,7 +1333,7 @@ func ReplayAndShrinkIncident(
 		if len(cand) == 0 {
 			return false, nil
 		}
-		out, err := ExecuteTrace(ctx, cand, drv, shadowProxy, rng)
+		out, err := executeTraceWithProvider(ctx, cand, drv, prov, shadowProxy, rng)
 		if err != nil {
 			return false, err
 		}
@@ -1226,7 +1343,7 @@ func ReplayAndShrinkIncident(
 		case "zombie_resurrect":
 			hasCancel := false
 			for _, s := range cand {
-				if s.Kind == StepWebhook && s.EventType == "customer.subscription.deleted" {
+				if s.Kind == StepWebhook && s.CanonicalEvent == provider.EventSubCanceled {
 					hasCancel = true
 					break
 				}

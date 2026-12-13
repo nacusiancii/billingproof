@@ -31,6 +31,7 @@ type cmdRequest struct {
 func NewCmdDriver(ctx context.Context, command string, baseMeta *Metadata, opts LoadOptions) (*CmdDriver, error) {
 	meta := Metadata{
 		Name:                    "CustomCmdDriver",
+		Provider:                "stripe",
 		IncludedCreditsPerCycle: 1000,
 		CreditUnitStep:          1,
 		OverageUnitCents:        2,
@@ -39,6 +40,7 @@ func NewCmdDriver(ctx context.Context, command string, baseMeta *Metadata, opts 
 	}
 	if baseMeta != nil {
 		meta = *baseMeta
+		meta.Provider = normalizeProvider(meta.Provider)
 	}
 
 	d := &CmdDriver{command: command, meta: meta}
@@ -47,6 +49,7 @@ func NewCmdDriver(ctx context.Context, command string, baseMeta *Metadata, opts 
 	if baseMeta == nil {
 		var desc struct {
 			Name                    string `json:"name"`
+			Provider                string `json:"provider"`
 			WebhookURL              string `json:"webhookUrl"`
 			WebhookSecret           string `json:"webhookSecret"`
 			IncludedCreditsPerCycle int    `json:"includedCreditsPerCycle"`
@@ -62,6 +65,9 @@ func NewCmdDriver(ctx context.Context, command string, baseMeta *Metadata, opts 
 		}, &desc); err == nil {
 			if desc.Name != "" {
 				d.meta.Name = desc.Name
+			}
+			if desc.Provider != "" {
+				d.meta.Provider = normalizeProvider(desc.Provider)
 			}
 			if desc.WebhookURL != "" {
 				d.meta.WebhookURL = desc.WebhookURL
@@ -87,12 +93,15 @@ func NewCmdDriver(ctx context.Context, command string, baseMeta *Metadata, opts 
 		}
 	}
 
+	if strings.TrimSpace(opts.Provider) != "" {
+		d.meta.Provider = normalizeProvider(opts.Provider)
+	}
 	if opts.WebhookURL != "" {
 		d.meta.WebhookURL = opts.WebhookURL
 	}
 	if opts.TargetURL != "" {
 		if d.meta.WebhookURL == "" {
-			d.meta.WebhookURL = strings.TrimRight(opts.TargetURL, "/") + "/webhooks/stripe"
+			d.meta.WebhookURL = strings.TrimRight(opts.TargetURL, "/") + "/webhooks/" + d.meta.Provider
 		} else {
 			d.meta.WebhookURL = overrideURLOrigin(d.meta.WebhookURL, opts.TargetURL)
 		}
