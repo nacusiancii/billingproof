@@ -6,8 +6,9 @@ import {
   SUBPROCESS_PROTOCOL_EXAMPLE,
   VIBESYNTH_DRIVER_JSON,
 } from "../lib/invariants";
+import { INTEGRATIONS, type IntegrationSpec } from "../lib/providers";
 import type { InvariantId, ViewRoute } from "../lib/types";
-import { CodeBlock, CopyButton } from "../components/Primitives";
+import { Badge, CodeBlock, CopyButton } from "../components/Primitives";
 
 const REPO = "https://github.com/nacusiancii/billingproof";
 const PROXY_PORT = 4299;
@@ -116,6 +117,7 @@ export function QuickStartView({
   const [driverTab, setDriverTab] = useState<"simple" | "tiered" | "subprocess">("simple");
   const [targetUrl, setTargetUrl] = useState("http://127.0.0.1:4200");
   const [selectedInv, setSelectedInv] = useState<InvariantId | null>(null);
+  const [selectedIntegration, setSelectedIntegration] = useState<IntegrationSpec["id"] | null>(null);
 
   const installSnippet = INSTALL_SNIPPETS[installTab];
 
@@ -168,6 +170,7 @@ export function QuickStartView({
         ].join("\n");
 
   const activeInv = INVARIANTS.find((i) => i.id === selectedInv) ?? null;
+  const activeIntegration = INTEGRATIONS.find((p) => p.id === selectedIntegration) ?? null;
 
   return (
     <div
@@ -183,12 +186,17 @@ export function QuickStartView({
       {/* Centered hero + install box */}
       <section style={{ display: "flex", flexDirection: "column", gap: 16 }}>
         <div style={{ textAlign: "center", display: "flex", flexDirection: "column", gap: 10 }}>
-          <h1 className="hero-title">Prove your Stripe billing.</h1>
+          <p className="section-kicker" style={{ margin: 0 }}>
+            Verification as a Service
+          </p>
+          <h1 className="hero-title" style={{ maxWidth: 660, margin: "0 auto" }}>
+            Verify your payment integrations before incidents hit production.
+          </h1>
           <p style={{ margin: 0, fontSize: 15, color: "var(--text-secondary)" }}>
             Catches webhook replays, zombie subs, and overage races against your local dev server — zero live
-            Stripe charges.
+            charges.
           </p>
-          <div className="chip-strip" aria-label="Supported Stripe primitives">
+          <div className="chip-strip" aria-label="Supported primitives">
             {PRIMITIVES.map((p) => (
               <span key={p} className="chip">
                 {p}
@@ -261,6 +269,132 @@ export function QuickStartView({
             Developer Dashboard
           </button>
         </div>
+      </section>
+
+      {/* Supported & Planned Verification Targets */}
+      <section style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        <div
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+          }}
+        >
+          <h2 className="card-title" style={{ fontSize: 15 }}>
+            Verification Targets
+          </h2>
+          <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
+            Click a target to inspect its shadow-proxy &amp; driver contract
+          </span>
+        </div>
+
+        <div className="grid-3">
+          {INTEGRATIONS.map((item) => {
+            const active = selectedIntegration === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                aria-expanded={active}
+                className={`integration-card ${active ? "active" : ""}`}
+                onClick={() => setSelectedIntegration(active ? null : item.id)}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 6,
+                    width: "100%",
+                  }}
+                >
+                  <span style={{ fontWeight: 600, fontSize: 13.5, color: "var(--text-primary)" }}>
+                    {item.shortName}
+                  </span>
+                  <Badge tone={item.status === "live" ? "pass" : "indigo"} dot={item.status === "live"}>
+                    {item.shortStatus}
+                  </Badge>
+                </div>
+                <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>{item.role}</div>
+                <div className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                  {item.coverage}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+
+        {activeIntegration && (
+          <div className="integration-detail">
+            <div
+              style={{
+                display: "flex",
+                flexWrap: "wrap",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <strong style={{ fontSize: 14, color: "var(--text-primary)" }}>
+                  {activeIntegration.name}
+                </strong>
+                <Badge
+                  tone={activeIntegration.status === "live" ? "pass" : "indigo"}
+                  dot={activeIntegration.status === "live"}
+                >
+                  {activeIntegration.statusLabel}
+                </Badge>
+              </div>
+              <span className="mono" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                {activeIntegration.coverage}
+              </span>
+            </div>
+
+            <p style={{ margin: 0, fontSize: 13, color: "var(--text-secondary)" }}>
+              {activeIntegration.summary}
+            </p>
+
+            <div className="integration-meta-grid">
+              <div className="integration-meta-box">
+                <span style={{ fontSize: 11, fontWeight: 600, color: "var(--text-muted)" }}>
+                  SHADOW PROXY
+                </span>
+                <code style={{ fontSize: 11.5, color: "var(--text-primary)" }}>
+                  {activeIntegration.proxyEnv}
+                </code>
+              </div>
+              <div className="integration-meta-box">
+                <span style={{ fontSize: 11, fontWeight: 600, color: "var(--text-muted)" }}>
+                  SIGNATURE / PROTOCOL
+                </span>
+                <code style={{ fontSize: 11.5, color: "var(--text-primary)" }}>
+                  {activeIntegration.signatureOrProtocol}
+                </code>
+              </div>
+            </div>
+
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+              {activeIntegration.events.map((ev) => (
+                <Badge key={ev} tone="neutral">
+                  {ev}
+                </Badge>
+              ))}
+            </div>
+
+            <CodeBlock
+              code={activeIntegration.driverSnippet}
+              label={
+                activeIntegration.status === "live"
+                  ? "billingproof.driver.json"
+                  : "planned driver contract"
+              }
+              wrap="narrow"
+            />
+          </div>
+        )}
       </section>
 
       {/* Workflow toolbar */}

@@ -218,7 +218,7 @@ export function App() {
       <footer className="footer">
         <div className="footer-inner">
           <div>
-            <strong>BillingProof</strong> · Deterministic Stripe Billing Chaos Verifier (CLI · MCP · Service Layer)
+            <strong>BillingProof</strong> · Verification as a Service — Verify your payment integrations before incidents hit production
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
             <span className="hide-sm">
