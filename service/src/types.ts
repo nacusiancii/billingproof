@@ -51,7 +51,6 @@ export interface StoredRun {
 
 export interface TenantRecord {
   tenantId: string;
-  apiKey: string;
   name: string;
   email: string;
   createdAt: string;
@@ -61,24 +60,12 @@ export interface TenantRecord {
   topUpCreditsCents: number;
   computeSpentCents: number;
   outcomeSpentCents: number;
-  totalSpentCents: number;
-  remainingCreditsCents: number;
   uniqueDefectsCaught: string[];
   transitionsUsed: number;
   breakerLimit: number;
-  breakerTripped: boolean;
   lastCheckoutUrl: string | null;
   lastCheckoutSessionId: string | null;
-  pendingCheckoutSessionIds: string[];
-  appliedCheckoutSessionIds: string[];
   recentMeterEvents: MeterEventRecord[];
-  runs: StoredRun[];
-}
-
-export interface ServiceState {
-  sharedMeters: SharedMetersState;
-  tenants: Record<string, TenantRecord>; // keyed by apiKey
-  sessionToApiKey: Record<string, string>;
 }
 
 export interface BudgetView {

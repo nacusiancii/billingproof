@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import type { PoolClient } from "pg";
 import Stripe from "stripe";
 import { ServiceStore } from "./store.js";
 import type {
@@ -6,6 +7,7 @@ import type {
   BudgetView,
   RecordRunInput,
   RunReceipt,
+  SharedMetersState,
   StoredRun,
   TenantRecord,
 } from "./types.js";
@@ -52,7 +54,8 @@ export interface StripeAdapter {
 export interface BillingProofServiceOptions {
   stripeSecretKey?: string | null;
   publicUrl?: string;
-  dataFile?: string | null;
+  databaseUrl: string;
+  schema?: string;
   stripeClient?: StripeAdapter | null;
 }
 
@@ -72,14 +75,11 @@ export class BillingProofService {
   readonly publicUrl: string;
   private readonly stripe: StripeAdapter | null;
   private readonly store: ServiceStore;
-  private metersInitPromise: Promise<void> | null = null;
-  private readonly tenantLocks = new Map<string, Promise<void>>();
-  private readonly inFlightTopUpSessions = new Set<string>();
 
-  constructor(opts: BillingProofServiceOptions = {}) {
+  constructor(opts: BillingProofServiceOptions) {
     const safeKey = assertSafeStripeKey(opts.stripeSecretKey);
     this.publicUrl = (opts.publicUrl ?? "http://127.0.0.1:4300").replace(/\/+$/, "");
-    this.store = new ServiceStore(opts.dataFile);
+    this.store = new ServiceStore(opts.databaseUrl, opts.schema);
 
     if (opts.stripeClient) {
       this.stripe = opts.stripeClient;
@@ -93,37 +93,20 @@ export class BillingProofService {
     }
   }
 
-  /**
-   * Serializes state-mutating async operations per tenant so concurrent requests
-   * cannot race across awaits (prevents duplicate runId metering, breaker overrun,
-   * and double-credited top-ups).
-   */
-  private async withTenantLock<T>(tenantId: string, fn: () => Promise<T>): Promise<T> {
-    const prev = this.tenantLocks.get(tenantId) ?? Promise.resolve();
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const next = prev.then(() => gate);
-    this.tenantLocks.set(tenantId, next);
-    await prev;
-    try {
-      return await fn();
-    } finally {
-      release();
-      if (this.tenantLocks.get(tenantId) === next) {
-        this.tenantLocks.delete(tenantId);
-      }
-    }
+  init() {
+    return this.store.init();
   }
 
-  private async ensureSharedMeters(): Promise<void> {
-    if (!this.stripe || this.mode !== "LIVE_STRIPE") return;
-    const shared = this.store.sharedMeters;
-    if (shared.transitionMeterId && shared.defectMeterId) return;
-    if (this.metersInitPromise) return this.metersInitPromise;
+  close() {
+    return this.store.close();
+  }
 
-    this.metersInitPromise = (async () => {
+  private async ensureSharedMeters(): Promise<SharedMetersState> {
+    const meters = await this.store.meters();
+    if (!this.stripe || this.mode !== "LIVE_STRIPE" || (meters.transitionMeterId && meters.defectMeterId)) {
+      return meters;
+    }
+    return this.store.provisionMeters(async (shared) => {
       try {
         const listed = await this.stripe!.billing.meters.list({ status: "active", limit: 100 });
         const existingByEvent = new Map(listed.data.map((m) => [m.event_name, m]));
@@ -161,14 +144,10 @@ export class BillingProofService {
             shared.defectMeterEventName = created.event_name;
           }
         }
-        this.store.save();
       } catch (err) {
-        this.metersInitPromise = null;
         console.error("[BillingProofService] Shared meter provisioning warning:", err);
       }
-    })();
-
-    return this.metersInitPromise;
+    });
   }
 
   private async createMeterWithFallback(
@@ -205,7 +184,7 @@ export class BillingProofService {
     transitionMeterId: string | null;
     defectMeterId: string | null;
   }> {
-    await this.ensureSharedMeters();
+    const shared = await this.ensureSharedMeters();
 
     const tenantId = `ten_${crypto.randomBytes(6).toString("hex")}`;
     const apiKey = `bp_key_${crypto.randomBytes(18).toString("hex")}`;
@@ -245,55 +224,34 @@ export class BillingProofService {
       }
     }
 
-    const tenant: TenantRecord = {
-      tenantId,
-      apiKey,
-      name,
-      email,
-      createdAt: new Date().toISOString(),
-      customerId,
-      creditGrantId,
+    await this.store.createAccount(apiKey, {
+      tenantId, name, email, createdAt: new Date().toISOString(), customerId, creditGrantId,
       starterCreditsCents: INITIAL_STARTER_CENTS,
-      topUpCreditsCents: 0,
-      computeSpentCents: 0,
-      outcomeSpentCents: 0,
-      totalSpentCents: 0,
-      remainingCreditsCents: INITIAL_STARTER_CENTS,
-      uniqueDefectsCaught: [],
-      transitionsUsed: 0,
       breakerLimit: INITIAL_BREAKER_LIMIT,
-      breakerTripped: false,
-      lastCheckoutUrl: null,
-      lastCheckoutSessionId: null,
-      pendingCheckoutSessionIds: [],
-      appliedCheckoutSessionIds: [],
-      recentMeterEvents: [],
-      runs: [],
-    };
-    this.store.putTenant(tenant);
+    });
 
-    const shared = this.store.sharedMeters;
     return {
       apiKey,
       tenantId,
       customerId,
-      starterCreditsCents: tenant.starterCreditsCents,
-      breakerLimit: tenant.breakerLimit,
+      starterCreditsCents: INITIAL_STARTER_CENTS,
+      breakerLimit: INITIAL_BREAKER_LIMIT,
       mode: this.mode,
-      creditGrantId: tenant.creditGrantId,
+      creditGrantId,
       transitionMeterId: shared.transitionMeterId,
       defectMeterId: shared.defectMeterId,
     };
   }
 
-  getTenant(apiKey: string): TenantRecord | undefined {
-    return this.store.getTenantByApiKey(apiKey);
+  tenantId(apiKey: string) {
+    return this.store.tenantId(apiKey);
   }
 
-  getBudget(apiKey: string): BudgetView | null {
-    const tenant = this.store.getTenantByApiKey(apiKey);
-    if (!tenant) return null;
-    const shared = this.store.sharedMeters;
+  async getBudget(tenantId: string): Promise<BudgetView> {
+    return this.budgetView(await this.store.account(tenantId), await this.store.meters());
+  }
+
+  private budgetView(tenant: TenantRecord, shared: SharedMetersState): BudgetView {
     return {
       mode: this.mode,
       tenantId: tenant.tenantId,
@@ -302,12 +260,12 @@ export class BillingProofService {
       topUpCreditsCents: tenant.topUpCreditsCents,
       computeSpentCents: tenant.computeSpentCents,
       outcomeSpentCents: tenant.outcomeSpentCents,
-      totalSpentCents: tenant.totalSpentCents,
-      remainingCreditsCents: tenant.remainingCreditsCents,
+      totalSpentCents: tenant.computeSpentCents + tenant.outcomeSpentCents,
+      remainingCreditsCents: remainingCredits(tenant),
       uniqueDefectsCaught: [...tenant.uniqueDefectsCaught],
       breakerUsed: tenant.transitionsUsed,
       breakerLimit: tenant.breakerLimit,
-      breakerTripped: tenant.breakerTripped,
+      breakerTripped: tenant.transitionsUsed >= tenant.breakerLimit,
       transitionMeterId: shared.transitionMeterId,
       defectMeterId: shared.defectMeterId,
       creditGrantId: tenant.creditGrantId,
@@ -315,40 +273,34 @@ export class BillingProofService {
     };
   }
 
-  listRuns(apiKey: string): StoredRun[] | null {
-    const tenant = this.store.getTenantByApiKey(apiKey);
-    if (!tenant) return null;
-    return [...tenant.runs];
+  listRuns(tenantId: string) {
+    return this.store.listRuns(tenantId);
   }
 
   async recordRun(
-    apiKey: string,
+    tenantId: string,
     input: RecordRunInput
   ): Promise<
     | { ok: true; runId: string; receipt: RunReceipt; idempotentReplay?: boolean }
     | {
         ok: false;
-        statusCode: 402 | 404;
+        statusCode: 402;
         body: Record<string, unknown>;
       }
   > {
-    const tenant = this.store.getTenantByApiKey(apiKey);
-    if (!tenant) {
-      return { ok: false, statusCode: 404, body: { error: "INVALID_API_KEY" } };
-    }
-
-    return this.withTenantLock(tenant.tenantId, async () => {
+    const shared = await this.ensureSharedMeters();
+    return this.store.withAccount(tenantId, async (tenant, db) => {
       const runId = input.runId?.trim() || `run_${crypto.randomBytes(4).toString("hex")}`;
 
       // Idempotent run replay protection per tenant
-      const existing = tenant.runs.find((r) => r.runId === runId);
+      const existing = await this.store.findRun(db, tenantId, runId);
       if (existing) {
         return { ok: true, runId: existing.runId, receipt: existing.receipt, idempotentReplay: true };
       }
 
       // Enforce circuit breaker before metering
-      if (tenant.breakerTripped || tenant.transitionsUsed >= tenant.breakerLimit) {
-        const topup = await this.getOrCreatePendingTopUpLocked(tenant);
+      if (tenant.transitionsUsed >= tenant.breakerLimit) {
+        const topup = await this.getOrCreatePendingTopUpLocked(tenant, db);
         return {
           ok: false,
           statusCode: 402,
@@ -357,15 +309,12 @@ export class BillingProofService {
             message: `Circuit breaker paused at ${tenant.transitionsUsed}/${tenant.breakerLimit} transitions. Top up via Stripe Checkout to unlock +${TOPUP_BREAKER_BONUS} transitions.`,
             checkoutUrl: topup.checkoutUrl,
             sessionId: topup.sessionId,
-            remainingCreditsCents: tenant.remainingCreditsCents,
+            remainingCreditsCents: remainingCredits(tenant),
             breakerUsed: tenant.transitionsUsed,
             breakerLimit: tenant.breakerLimit,
           },
         };
       }
-
-      await this.ensureSharedMeters();
-      const shared = this.store.sharedMeters;
 
       const transitions = Math.max(1, Math.floor(Number(input.transitions) || 1));
       const targetName = (input.targetName || "TargetApp").trim();
@@ -446,13 +395,6 @@ export class BillingProofService {
       tenant.transitionsUsed += transitions;
       tenant.computeSpentCents += computeCostCents;
       tenant.outcomeSpentCents += outcomeCostCents;
-      tenant.totalSpentCents += costCents;
-      tenant.remainingCreditsCents = Math.max(
-        0,
-        tenant.starterCreditsCents + tenant.topUpCreditsCents - tenant.totalSpentCents
-      );
-      tenant.breakerTripped = tenant.transitionsUsed >= tenant.breakerLimit;
-
       tenant.recentMeterEvents.unshift({
         id: transitionIdentifier,
         eventName: shared.transitionMeterEventName,
@@ -474,10 +416,10 @@ export class BillingProofService {
         meterEventId: transitionIdentifier,
         defectMeterEventIds,
         liveSubmitted,
-        remainingCreditsCents: tenant.remainingCreditsCents,
+        remainingCreditsCents: remainingCredits(tenant),
         breakerUsed: tenant.transitionsUsed,
         breakerLimit: tenant.breakerLimit,
-        breakerTripped: tenant.breakerTripped,
+        breakerTripped: tenant.transitionsUsed >= tenant.breakerLimit,
       };
 
       const storedRun: StoredRun = {
@@ -496,15 +438,13 @@ export class BillingProofService {
         receipt,
       };
 
-      tenant.runs.unshift(storedRun);
-      tenant.runs = tenant.runs.slice(0, 100);
-      this.store.save();
+      await this.store.addRun(db, tenantId, storedRun);
 
       return { ok: true, runId, receipt };
     });
   }
 
-  private async getOrCreatePendingTopUpLocked(tenant: TenantRecord): Promise<{
+  private async getOrCreatePendingTopUpLocked(tenant: TenantRecord, db: PoolClient): Promise<{
     checkoutUrl: string;
     sessionId: string;
     liveStripe: boolean;
@@ -513,7 +453,7 @@ export class BillingProofService {
     if (
       tenant.lastCheckoutSessionId &&
       tenant.lastCheckoutUrl &&
-      !tenant.appliedCheckoutSessionIds.includes(tenant.lastCheckoutSessionId)
+      await this.store.isPending(db, tenant.lastCheckoutSessionId)
     ) {
       return {
         checkoutUrl: tenant.lastCheckoutUrl,
@@ -521,10 +461,10 @@ export class BillingProofService {
         liveStripe: Boolean(this.stripe),
       };
     }
-    return this.createTopUpLocked(tenant);
+    return this.createTopUpLocked(tenant, db);
   }
 
-  private async createTopUpLocked(tenant: TenantRecord): Promise<{
+  private async createTopUpLocked(tenant: TenantRecord, db: PoolClient): Promise<{
     checkoutUrl: string;
     sessionId: string;
     liveStripe: boolean;
@@ -552,12 +492,7 @@ export class BillingProofService {
         session.url ?? `${this.publicUrl}/topup/success?session_id=${encodeURIComponent(session.id)}`;
       tenant.lastCheckoutUrl = checkoutUrl;
       tenant.lastCheckoutSessionId = session.id;
-      tenant.pendingCheckoutSessionIds.push(session.id);
-      if (tenant.pendingCheckoutSessionIds.length > 50) {
-        tenant.pendingCheckoutSessionIds = tenant.pendingCheckoutSessionIds.slice(-50);
-      }
-      this.store.mapSession(session.id, tenant.apiKey);
-      this.store.save();
+      await this.store.addCheckout(db, session.id, tenant.tenantId);
       return { checkoutUrl, sessionId: session.id, liveStripe: true };
     }
 
@@ -565,28 +500,17 @@ export class BillingProofService {
     const simUrl = `${this.publicUrl}/topup/success?session_id=${encodeURIComponent(simId)}`;
     tenant.lastCheckoutUrl = simUrl;
     tenant.lastCheckoutSessionId = simId;
-    tenant.pendingCheckoutSessionIds.push(simId);
-    if (tenant.pendingCheckoutSessionIds.length > 50) {
-      tenant.pendingCheckoutSessionIds = tenant.pendingCheckoutSessionIds.slice(-50);
-    }
-    this.store.mapSession(simId, tenant.apiKey);
-    this.store.save();
+    await this.store.addCheckout(db, simId, tenant.tenantId);
     return { checkoutUrl: simUrl, sessionId: simId, liveStripe: false };
   }
 
-  async createTopUp(apiKey: string): Promise<{
-    checkoutUrl: string;
-    sessionId: string;
-    liveStripe: boolean;
-  } | null> {
-    const tenant = this.store.getTenantByApiKey(apiKey);
-    if (!tenant) return null;
-    return this.withTenantLock(tenant.tenantId, () => this.createTopUpLocked(tenant));
+  createTopUp(tenantId: string) {
+    return this.store.withAccount(tenantId, (tenant, db) => this.createTopUpLocked(tenant, db));
   }
 
   async confirmTopUp(opts: {
     sessionId: string;
-    apiKey?: string;
+    tenantId?: string;
   }): Promise<{
     ok: boolean;
     statusCode: 200 | 400 | 403 | 404 | 409;
@@ -598,124 +522,91 @@ export class BillingProofService {
       return { ok: false, statusCode: 400, reason: "sessionId is required." };
     }
 
-    const ownerBySession = this.store.getTenantBySessionId(sessionId);
-    if (!ownerBySession) {
+    const owner = await this.store.checkoutOwner(sessionId);
+    if (!owner) {
       return { ok: false, statusCode: 404, reason: `Unknown Checkout session ${sessionId}.` };
     }
-
-    if (opts.apiKey) {
-      const caller = this.store.getTenantByApiKey(opts.apiKey);
-      if (!caller) {
-        return { ok: false, statusCode: 404, reason: "Invalid API key." };
-      }
-      if (ownerBySession.apiKey !== caller.apiKey) {
-        return { ok: false, statusCode: 403, reason: "Checkout session belongs to a different tenant." };
-      }
+    if (opts.tenantId && owner !== opts.tenantId) {
+      return { ok: false, statusCode: 403, reason: "Checkout session belongs to a different tenant." };
     }
+    const shared = await this.store.meters();
+    return this.store.withAccount(owner, async (tenant, db) => {
+      if (!(await this.store.isPending(db, sessionId))) {
+        return {
+          ok: false,
+          statusCode: 409,
+          reason: `Checkout session ${sessionId} was already credited.`,
+          budget: this.budgetView(tenant, shared),
+        };
+      }
 
-    const tenant = ownerBySession;
-
-    // Synchronous claim BEFORE any await prevents concurrent double-credit races!
-    if (tenant.appliedCheckoutSessionIds.includes(sessionId) || this.inFlightTopUpSessions.has(sessionId)) {
-      return {
-        ok: false,
-        statusCode: 409,
-        reason: `Checkout session ${sessionId} was already credited (or confirmation in flight).`,
-        budget: this.getBudget(tenant.apiKey) ?? undefined,
-      };
-    }
-    this.inFlightTopUpSessions.add(sessionId);
-
-    try {
-      return await this.withTenantLock(tenant.tenantId, async () => {
-        if (tenant.appliedCheckoutSessionIds.includes(sessionId)) {
+      if (!this.stripe && !sessionId.startsWith("cs_sim_")) {
+        return { ok: false, statusCode: 409, reason: "Stripe is required to verify this Checkout session." };
+      }
+      if (this.stripe) {
+        const session = await this.stripe.checkout.sessions.retrieve(sessionId);
+        if (session.payment_status !== "paid") {
           return {
             ok: false,
             statusCode: 409,
-            reason: `Checkout session ${sessionId} was already credited.`,
-            budget: this.getBudget(tenant.apiKey) ?? undefined,
+            reason: `Checkout session ${sessionId} has payment_status='${session.payment_status ?? "unknown"}', expected 'paid'.`,
           };
         }
-
-        if (this.stripe) {
-          const session = await this.stripe.checkout.sessions.retrieve(sessionId);
-          if (session.payment_status !== "paid") {
-            return {
-              ok: false,
-              statusCode: 409,
-              reason: `Checkout session ${sessionId} has payment_status='${session.payment_status ?? "unknown"}', expected 'paid'.`,
-            };
-          }
-          const sessionCust =
-            typeof session.customer === "string"
-              ? session.customer
-              : session.customer && typeof session.customer === "object"
-                ? session.customer.id
-                : null;
-          if (sessionCust && sessionCust !== tenant.customerId) {
-            return {
-              ok: false,
-              statusCode: 403,
-              reason: `Checkout session customer mismatch.`,
-            };
-          }
-          if (typeof session.amount_total === "number" && session.amount_total < TOPUP_AMOUNT_CENTS) {
-            return {
-              ok: false,
-              statusCode: 409,
-              reason: `Checkout session amount ${session.amount_total} is below required ${TOPUP_AMOUNT_CENTS}.`,
-            };
-          }
-        } else {
-          if (!tenant.pendingCheckoutSessionIds.includes(sessionId) || sessionId.startsWith("cs_unpaid_")) {
-            return {
-              ok: false,
-              statusCode: 409,
-              reason: `Checkout session ${sessionId} is unpaid or unrecognized.`,
-            };
-          }
+        const sessionCust =
+          typeof session.customer === "string"
+            ? session.customer
+            : session.customer && typeof session.customer === "object"
+              ? session.customer.id
+              : null;
+        if (sessionCust && sessionCust !== tenant.customerId) {
+          return {
+            ok: false,
+            statusCode: 403,
+            reason: `Checkout session customer mismatch.`,
+          };
         }
+        if (typeof session.amount_total === "number" && session.amount_total < TOPUP_AMOUNT_CENTS) {
+          return {
+            ok: false,
+            statusCode: 409,
+            reason: `Checkout session amount ${session.amount_total} is below required ${TOPUP_AMOUNT_CENTS}.`,
+          };
+        }
+      }
 
-        if (this.stripe && this.mode === "LIVE_STRIPE") {
-          try {
-            const grant = await this.stripe.billing.creditGrants.create(
-              {
-                customer: tenant.customerId,
-                name: "BillingProof Top-Up Credits ($10.00)",
-                amount: {
-                  type: "monetary",
-                  monetary: { currency: "usd", value: TOPUP_AMOUNT_CENTS },
-                },
-                applicability_config: { scope: { price_type: "metered" } },
-                category: "paid",
+      if (this.stripe && this.mode === "LIVE_STRIPE") {
+        try {
+          const grant = await this.stripe.billing.creditGrants.create(
+            {
+              customer: tenant.customerId,
+              name: "BillingProof Top-Up Credits ($10.00)",
+              amount: {
+                type: "monetary",
+                monetary: { currency: "usd", value: TOPUP_AMOUNT_CENTS },
               },
-              { idempotencyKey: `topup_grant_${sessionId}` }
-            );
-            tenant.creditGrantId = grant.id;
-          } catch (err) {
-            console.error("[BillingProofService] top-up credit grant warning:", err);
-          }
+              applicability_config: { scope: { price_type: "metered" } },
+              category: "paid",
+            },
+            { idempotencyKey: `topup_grant_${sessionId}` }
+          );
+          tenant.creditGrantId = grant.id;
+        } catch (err) {
+          console.error("[BillingProofService] top-up credit grant warning:", err);
         }
+      }
 
-        tenant.appliedCheckoutSessionIds.push(sessionId);
-        tenant.pendingCheckoutSessionIds = tenant.pendingCheckoutSessionIds.filter((id) => id !== sessionId);
-        tenant.topUpCreditsCents += TOPUP_AMOUNT_CENTS;
-        tenant.remainingCreditsCents = Math.max(
-          0,
-          tenant.starterCreditsCents + tenant.topUpCreditsCents - tenant.totalSpentCents
-        );
-        tenant.breakerLimit += TOPUP_BREAKER_BONUS;
-        tenant.breakerTripped = tenant.transitionsUsed >= tenant.breakerLimit;
-        this.store.save();
-
-        return {
-          ok: true,
-          statusCode: 200,
-          budget: this.getBudget(tenant.apiKey) ?? undefined,
-        };
-      });
-    } finally {
-      this.inFlightTopUpSessions.delete(sessionId);
-    }
+      await this.store.markApplied(db, sessionId);
+      tenant.topUpCreditsCents += TOPUP_AMOUNT_CENTS;
+      tenant.breakerLimit += TOPUP_BREAKER_BONUS;
+      return {
+        ok: true,
+        statusCode: 200,
+        budget: this.budgetView(tenant, shared),
+      };
+    });
   }
+}
+
+function remainingCredits(t: TenantRecord) {
+  return Math.max(0, t.starterCreditsCents + t.topUpCreditsCents - t.computeSpentCents - t.outcomeSpentCents);
 }

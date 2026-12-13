@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import test from "node:test";
+import { testDatabase } from "./database.js";
 import { createApp } from "../src/app.js";
 import {
   assertSafeStripeKey,
@@ -120,21 +121,22 @@ test("1. Refuses sk_live_ and rk_live_ keys unconditionally", () => {
   assert.throws(() => assertSafeStripeKey("sk_live_1234567890"), /Refusing live-mode Stripe key/);
   assert.throws(() => assertSafeStripeKey("rk_live_1234567890"), /Refusing live-mode Stripe key/);
   assert.throws(
-    () => new BillingProofService({ stripeSecretKey: "sk_live_secret", dataFile: ":memory:" }),
+    () => new BillingProofService({ stripeSecretKey: "sk_live_secret", databaseUrl: "" }),
     /Refusing live-mode Stripe key/
   );
   assert.equal(assertSafeStripeKey("sk_test_ok"), "sk_test_ok");
 });
 
-test("2. Multi-tenant isolation, shared meters, idempotent outcome metering, breaker 402, and 409 on unpaid/duplicate top-up", async () => {
+test("2. Multi-tenant isolation, shared meters, idempotent outcome metering, breaker 402, and 409 on unpaid/duplicate top-up", async (t) => {
   const mock = createMockStripe();
   const service = new BillingProofService({
     stripeSecretKey: "sk_test_mock_key",
     publicUrl: "https://billingproof.test",
-    dataFile: ":memory:",
+    ...await testDatabase(t),
     stripeClient: mock.adapter,
   });
 
+  await service.init();
   const app = createApp(service, { accountRateLimitPerHour: 0 });
   const server = await new Promise<import("node:http").Server>((resolve) => {
     const s = app.listen(0, "127.0.0.1", () => resolve(s));
@@ -320,18 +322,20 @@ test("2. Multi-tenant isolation, shared meters, idempotent outcome metering, bre
     assert.equal(runsB.runs.length, 1);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    await service.close();
   }
 });
 
-test("3. Concurrency safety: parallel confirmTopUp never double-credits, parallel duplicate runId is idempotent, breaker cannot be overrun, and account rate limit works", async () => {
+test("3. Concurrency safety: parallel confirmTopUp never double-credits, parallel duplicate runId is idempotent, breaker cannot be overrun, and account rate limit works", async (t) => {
   const mock = createMockStripe(15); // 15ms async Stripe latency to expose any TOCTOU race
   const service = new BillingProofService({
     stripeSecretKey: "sk_test_mock_key",
     publicUrl: "https://billingproof.test",
-    dataFile: ":memory:",
+    ...await testDatabase(t),
     stripeClient: mock.adapter,
   });
 
+  await service.init();
   const app = createApp(service, { accountRateLimitPerHour: 2 });
   const server = await new Promise<import("node:http").Server>((resolve) => {
     const s = app.listen(0, "127.0.0.1", () => resolve(s));
@@ -414,5 +418,29 @@ test("3. Concurrency safety: parallel confirmTopUp never double-credits, paralle
     assert.equal(blockedCount, 6, `Expected 6 runs blocked with 402, got ${blockedCount}`);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    await service.close();
+  }
+});
+
+test("a failed account update rolls back its receipt and leaves the run retryable", async (t) => {
+  const db = await testDatabase(t);
+  const service = new BillingProofService(db);
+  const { Client } = await import("pg");
+  const admin = new Client({ connectionString: db.databaseUrl, enableChannelBinding: true });
+  await admin.connect();
+  try {
+    await service.init();
+    const { tenantId } = await service.createAccount();
+    const run = { runId: "retry", targetName: "test", transitions: 2 };
+    await admin.query(`ALTER TABLE ${db.schema}.accounts ADD CONSTRAINT fail_update CHECK ("transitionsUsed" = 0)`);
+    await assert.rejects(service.recordRun(tenantId, run), { code: "23514" });
+    assert.deepEqual(await service.listRuns(tenantId), []);
+    assert.equal((await service.getBudget(tenantId)).totalSpentCents, 0);
+    await admin.query(`ALTER TABLE ${db.schema}.accounts DROP CONSTRAINT fail_update`);
+    assert.equal((await service.recordRun(tenantId, run)).ok, true);
+    assert.equal((await service.getBudget(tenantId)).totalSpentCents, 2);
+  } finally {
+    await admin.end();
+    await service.close();
   }
 });

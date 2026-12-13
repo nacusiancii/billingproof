@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { createApp } from "./app.js";
 import { BillingProofService } from "./stripeService.js";
@@ -34,15 +35,28 @@ const publicUrl =
   process.env.PUBLIC_URL ||
   process.env.RENDER_EXTERNAL_URL ||
   `http://127.0.0.1:${port}`;
-const dataFile = process.env.DATA_FILE ?? path.resolve(process.cwd(), ".data/service-state.json");
+const databaseUrl = process.env.DATABASE_URL;
+if (!databaseUrl?.trim()) throw new Error("DATABASE_URL is required to start BillingProof");
 
 const service = new BillingProofService({
   stripeSecretKey: process.env.STRIPE_SECRET_KEY,
   publicUrl,
-  dataFile,
+  databaseUrl,
+  schema: process.env.BILLINGPROOF_DB_SCHEMA,
 });
 
-const app = createApp(service);
-app.listen(port, "0.0.0.0", () => {
-  console.log(`[billingproof-service] Listening on http://0.0.0.0:${port} (mode=${service.mode}, publicUrl=${publicUrl})`);
+try {
+  await service.init();
+} catch {
+  console.error("[billingproof-service] Could not initialize Postgres. Check DATABASE_URL and schema permissions.");
+  await service.close();
+  process.exit(1);
+}
+
+const server = createApp(service).listen(port, "0.0.0.0", () => {
+  console.log(`[billingproof-service] Listening on port ${(server.address() as AddressInfo).port} (mode=${service.mode})`);
 });
+
+for (const signal of ["SIGTERM", "SIGINT"]) {
+  process.once(signal, () => server.close(() => void service.close()));
+}

@@ -31,17 +31,24 @@ export function createApp(service: BillingProofService, opts: AppOptions = {}): 
   app.use(cors());
   app.use(express.json({ limit: "1mb" }));
 
-  const requireTenant = (req: Request, res: Response, next: NextFunction) => {
+  const requireTenant = async (req: Request, res: Response, next: NextFunction) => {
     const apiKey = extractApiKey(req);
     if (!apiKey) {
       res.status(401).json({ error: "UNAUTHORIZED", message: "Missing X-API-Key header." });
       return;
     }
-    if (!service.getTenant(apiKey)) {
+    let tenantId;
+    try {
+      tenantId = await service.tenantId(apiKey);
+    } catch {
+      res.status(503).json({ error: "STORAGE_UNAVAILABLE" });
+      return;
+    }
+    if (!tenantId) {
       res.status(401).json({ error: "UNAUTHORIZED", message: "Invalid X-API-Key." });
       return;
     }
-    res.locals.apiKey = apiKey;
+    res.locals.tenantId = tenantId;
     next();
   };
 
@@ -86,23 +93,25 @@ export function createApp(service: BillingProofService, opts: AppOptions = {}): 
         email: body.email,
       });
       res.status(201).json(created);
-    } catch (err) {
+    } catch {
       res.status(500).json({
         error: "ACCOUNT_PROVISION_FAILED",
-        message: err instanceof Error ? err.message : String(err),
       });
     }
   });
 
-  app.get("/v1/budget", requireTenant, (_req, res) => {
-    const apiKey = String(res.locals.apiKey);
-    const budget = service.getBudget(apiKey);
-    res.status(200).json(budget);
+  app.get("/v1/budget", requireTenant, async (_req, res) => {
+    const tenantId = String(res.locals.tenantId);
+    try {
+      res.status(200).json(await service.getBudget(tenantId));
+    } catch {
+      res.status(503).json({ error: "STORAGE_UNAVAILABLE" });
+    }
   });
 
   app.post("/v1/runs", requireTenant, async (req, res) => {
     try {
-      const apiKey = String(res.locals.apiKey);
+      const tenantId = String(res.locals.tenantId);
       const body = (req.body ?? {}) as RecordRunInput;
       if (!body.targetName || typeof body.transitions !== "number") {
         res.status(400).json({
@@ -112,7 +121,7 @@ export function createApp(service: BillingProofService, opts: AppOptions = {}): 
         return;
       }
 
-      const result = await service.recordRun(apiKey, body);
+      const result = await service.recordRun(tenantId, body);
       if (!result.ok) {
         res.status(result.statusCode).json(result.body);
         return;
@@ -122,42 +131,39 @@ export function createApp(service: BillingProofService, opts: AppOptions = {}): 
         receipt: result.receipt,
         idempotentReplay: Boolean(result.idempotentReplay),
       });
-    } catch (err) {
+    } catch {
       res.status(500).json({
         error: "RECORD_RUN_FAILED",
-        message: err instanceof Error ? err.message : String(err),
       });
     }
   });
 
-  app.get("/v1/runs", requireTenant, (_req, res) => {
-    const apiKey = String(res.locals.apiKey);
-    const runs = service.listRuns(apiKey) ?? [];
-    res.status(200).json({ runs });
+  app.get("/v1/runs", requireTenant, async (_req, res) => {
+    const tenantId = String(res.locals.tenantId);
+    try {
+      res.status(200).json({ runs: await service.listRuns(tenantId) });
+    } catch {
+      res.status(503).json({ error: "STORAGE_UNAVAILABLE" });
+    }
   });
 
   app.post("/v1/topup", requireTenant, async (_req, res) => {
     try {
-      const apiKey = String(res.locals.apiKey);
-      const topup = await service.createTopUp(apiKey);
-      if (!topup) {
-        res.status(404).json({ error: "NOT_FOUND" });
-        return;
-      }
+      const tenantId = String(res.locals.tenantId);
+      const topup = await service.createTopUp(tenantId);
       res.status(200).json(topup);
-    } catch (err) {
+    } catch {
       res.status(500).json({
         error: "TOPUP_CREATE_FAILED",
-        message: err instanceof Error ? err.message : String(err),
       });
     }
   });
 
   app.post("/v1/topup/confirm", requireTenant, async (req, res) => {
     try {
-      const apiKey = String(res.locals.apiKey);
+      const tenantId = String(res.locals.tenantId);
       const sessionId = String((req.body as { sessionId?: string })?.sessionId ?? "");
-      const out = await service.confirmTopUp({ sessionId, apiKey });
+      const out = await service.confirmTopUp({ sessionId, tenantId });
       if (!out.ok) {
         res.status(out.statusCode).json({ error: "TOPUP_CONFIRM_REJECTED", message: out.reason });
         return;
@@ -167,10 +173,9 @@ export function createApp(service: BillingProofService, opts: AppOptions = {}): 
         transitionsAdded: 100,
         budget: out.budget,
       });
-    } catch (err) {
+    } catch {
       res.status(500).json({
         error: "TOPUP_CONFIRM_FAILED",
-        message: err instanceof Error ? err.message : String(err),
       });
     }
   });
@@ -188,10 +193,9 @@ export function createApp(service: BillingProofService, opts: AppOptions = {}): 
         message: "Top-up confirmed: +$10.00 / +100 transitions applied.",
         budget: out.budget,
       });
-    } catch (err) {
+    } catch {
       res.status(500).json({
         ok: false,
-        message: err instanceof Error ? err.message : String(err),
       });
     }
   });
