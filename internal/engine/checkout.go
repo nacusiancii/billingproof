@@ -456,6 +456,7 @@ func (r *checkoutRunner) invPrice() (InvariantResult, error) {
 	var violations []string
 	var repro []ReproStep
 	var worst *checkoutOrder
+	unread := 0
 	for _, t := range tampers {
 		// Every tamper is a new order, like a real attacker's request; reusing
 		// the honest orderRef would let order-level dedupe hide the bug.
@@ -466,6 +467,7 @@ func (r *checkoutRunner) invPrice() (InvariantResult, error) {
 			return InvariantResult{}, err
 		}
 		if honest.Source == "stripe" && !o.ProxyRead {
+			unread++
 			continue // couldn't read the proxy for this call; can't judge it
 		}
 		if honest.Source == "stripe" && o.Source != "stripe" {
@@ -494,15 +496,22 @@ func (r *checkoutRunner) invPrice() (InvariantResult, error) {
 		Expected:     fmt.Sprintf("Every tampered request is rejected or charges the honest %s", honest.chargeLabel()),
 		FixClassHint: hint,
 	}
+	if len(violations) == 0 && len(tampers) > 0 && unread == len(tampers) {
+		return skipped(InvPrice, "the shadow proxy could not be read during any tampered request",
+			"Check the proxy is reachable and re-run."), nil
+	}
 	note := ""
+	if unread > 0 {
+		note = fmt.Sprintf("; %d tampers not judged (proxy unreadable)", unread)
+	}
 	if len(missing) > 0 {
-		note = fmt.Sprintf("; priceFields not in body (ignored): %s", strings.Join(missing, ", "))
+		note += fmt.Sprintf("; priceFields not in body (ignored): %s", strings.Join(missing, ", "))
 	}
 	if len(violations) == 0 {
 		res.Passed = true
 		res.FounderHeadline = "Customers can't change what they pay"
 		res.FounderDetail = fmt.Sprintf("%d tampered requests (%d client price fields + injected amount/price/total) were rejected or charged the honest %s.", len(tampers), len(fields), honest.chargeLabel())
-		res.Observed = fmt.Sprintf("honest charge %s (source: %s); %d tampers held%s", honest.chargeLabel(), honest.Source, len(tampers), note)
+		res.Observed = fmt.Sprintf("honest charge %s (source: %s); %d tampers held%s", honest.chargeLabel(), honest.Source, len(tampers)-unread, note)
 		return res, nil
 	}
 	res.FounderHeadline = "Customers can set their own price at checkout"

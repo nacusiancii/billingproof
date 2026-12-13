@@ -486,7 +486,7 @@ func TestCheckoutFailedProxyReadIsNotAViolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p := invByID(run, InvPrice); !p.Passed {
-		t.Fatalf("unreadable proxy must not fail a correct app: %s", p.Observed)
+	if p := invByID(run, InvPrice); p.Passed || !p.Skipped {
+		t.Fatalf("unreadable proxy must skip INV-PRICE, not judge it: passed=%v skipped=%v %s", p.Passed, p.Skipped, p.Observed)
 	}
 }
