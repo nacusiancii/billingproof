@@ -38,8 +38,47 @@ fi
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
+NAME="${BILLINGPROOF_NAME:-}"
+API_KEY="${BILLINGPROOF_API_KEY:-}"
+SERVICE_URL="${BILLINGPROOF_SERVICE_URL:-https://billingproof-service-development.up.railway.app}"
+
+case "$API_KEY" in
+  ""|bp_key_*) ;;
+  *) echo "BILLINGPROOF_API_KEY must start with bp_key_" >&2; exit 1 ;;
+esac
+case "$API_KEY$SERVICE_URL" in
+  *[!A-Za-z0-9_:/.-]*) echo "Unexpected characters in BILLINGPROOF_API_KEY or BILLINGPROOF_SERVICE_URL" >&2; exit 1 ;;
+esac
+
+# Writes ~/.billingproof/config.json so the CLI and MCP server use this account.
+write_config() {
+  [ -n "$API_KEY" ] || return 0
+  CONFIG="${BILLINGPROOF_CONFIG:-$HOME/.billingproof/config.json}"
+  mkdir -p "$(dirname "$CONFIG")"
+  ( umask 077; printf '{"serviceUrl":"%s","apiKey":"%s"}\n' "$SERVICE_URL" "$API_KEY" > "$CONFIG" )
+  echo "Linked to your BillingProof account (${CONFIG})"
+}
+
+greet() {
+  if [ -n "$NAME" ]; then echo "Welcome, ${NAME}."; fi
+  write_config
+  echo "Next: claude mcp add billingproof -- billingproof mcp"
+}
+
 echo "Downloading ${ASSET} from ${BASE_URL}..."
-curl -fsSL "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/${ASSET}"
+if ! curl -fsSL "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/${ASSET}" 2>/dev/null; then
+  # No published release yet: build from source when Go is available.
+  if command -v go >/dev/null 2>&1; then
+    echo "No release binary found; installing from source with go install..."
+    mkdir -p "$INSTALL_DIR"
+    GOBIN="$INSTALL_DIR" go install "github.com/${REPO}/cmd/billingproof@latest"
+    echo "Installed billingproof to ${INSTALL_DIR}/billingproof"
+    greet
+    exit 0
+  fi
+  echo "Could not download ${ASSET}. Install Go and run: go install github.com/${REPO}/cmd/billingproof@latest" >&2
+  exit 1
+fi
 curl -fsSL "${BASE_URL}/SHA256SUMS" -o "${TMP_DIR}/SHA256SUMS"
 
 EXPECTED="$(awk -v asset="${ASSET}" '$2 == asset { print $1; exit }' "${TMP_DIR}/SHA256SUMS")"
@@ -71,3 +110,4 @@ case ":${PATH}:" in
   *":${INSTALL_DIR}:"*) ;;
   *) echo "Add ${INSTALL_DIR} to your PATH to run 'billingproof' directly." ;;
 esac
+greet

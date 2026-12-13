@@ -108,4 +108,4 @@ export interface InvariantSpec {
   fixedSnippet: string;
 }
 
-export type ViewRoute = "quickstart" | "dashboard" | "lab" | "design-system";
+export type ViewRoute = "home" | "try" | "how" | "quickstart" | "dashboard" | "lab" | "design-system";

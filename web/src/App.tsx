@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { BookOpen, ExternalLink, FlaskConical, LayoutDashboard } from "lucide-react";
+import { BookOpen, ExternalLink, FlaskConical, LayoutDashboard, Play } from "lucide-react";
 import { DEFAULT_SERVICE_URL, fetchHealth } from "./lib/api";
 import {
   applySimulatedRun,
@@ -14,13 +14,31 @@ import { QuickStartView } from "./views/QuickStartView";
 import { DashboardView } from "./views/DashboardView";
 import { ChaosLabView } from "./views/ChaosLabView";
 import { DesignSystemView } from "./views/DesignSystemView";
+import { LandingView } from "./views/LandingView";
+import { TryView } from "./views/TryView";
+import { HowView } from "./views/HowView";
+import { loadSession, type Session } from "./lib/session";
+
+const ROUTE_HASH: Record<ViewRoute, string> = {
+  home: "#/",
+  try: "#/try",
+  how: "#/how",
+  quickstart: "#/start",
+  dashboard: "#/dashboard",
+  lab: "#/lab",
+  "design-system": "#/design-system",
+};
+const IMMERSIVE: ViewRoute[] = ["home", "try", "how"];
 
 function readHashRoute(): ViewRoute {
   const hash = window.location.hash.replace(/^#\/?/, "").split("?")[0];
   if (hash === "dashboard") return "dashboard";
   if (hash === "lab") return "lab";
   if (hash === "design-system") return "design-system";
-  return "quickstart";
+  if (hash === "start" || hash === "quickstart") return "quickstart";
+  if (hash === "try") return "try";
+  if (hash === "how") return "how";
+  return "home";
 }
 
 const NAV_ITEMS: Array<{
@@ -29,9 +47,10 @@ const NAV_ITEMS: Array<{
   keyHint: string;
   icon: typeof BookOpen;
 }> = [
-  { route: "quickstart", label: "Quick Start", keyHint: "1", icon: BookOpen },
-  { route: "lab", label: "Chaos Lab", keyHint: "2", icon: FlaskConical },
-  { route: "dashboard", label: "Dashboard", keyHint: "3", icon: LayoutDashboard },
+  { route: "how", label: "How it works", keyHint: "1", icon: Play },
+  { route: "quickstart", label: "Docs", keyHint: "2", icon: BookOpen },
+  { route: "lab", label: "Chaos Lab", keyHint: "3", icon: FlaskConical },
+  { route: "dashboard", label: "Dashboard", keyHint: "4", icon: LayoutDashboard },
 ];
 
 export function App() {
@@ -42,12 +61,24 @@ export function App() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [healthOffline, setHealthOffline] = useState(false);
   const [demoState, setDemoState] = useState<DemoState>(createInitialDemoState);
+  const [session, setSession] = useState<Session>(loadSession);
+  const immersive = IMMERSIVE.includes(route);
+
+  useEffect(() => {
+    const sync = () => setSession(loadSession());
+    window.addEventListener("bp-session", sync);
+    window.addEventListener("storage", sync);
+    return () => {
+      window.removeEventListener("bp-session", sync);
+      window.removeEventListener("storage", sync);
+    };
+  }, []);
   const demoStateRef = useRef(demoState);
   demoStateRef.current = demoState;
 
   const navigate = (next: ViewRoute) => {
     setRoute(next);
-    window.location.hash = next === "quickstart" ? "#/" : `#/${next}`;
+    window.location.hash = ROUTE_HASH[next];
     window.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
   };
 
@@ -71,9 +102,11 @@ export function App() {
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-      if (e.key === "1") navigate("quickstart");
-      else if (e.key === "2") navigate("lab");
-      else if (e.key === "3") navigate("dashboard");
+      if (readHashRoute() === "how" || readHashRoute() === "try") return;
+      if (e.key === "1") navigate("how");
+      else if (e.key === "2") navigate("quickstart");
+      else if (e.key === "3") navigate("lab");
+      else if (e.key === "4") navigate("dashboard");
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -124,10 +157,10 @@ export function App() {
   };
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${immersive ? "is-immersive" : ""}`}>
       <header className="topbar">
         <div className="topbar-inner">
-          <button type="button" className="brand" onClick={() => navigate("quickstart")}>
+          <button type="button" className="brand" onClick={() => navigate("home")}>
             <span className="brand-mark" aria-hidden="true">
               <svg width="16" height="16" viewBox="0 0 32 32">
                 <path
@@ -191,12 +224,19 @@ export function App() {
         </div>
       </header>
 
-      <main className="main-container">
+      {route === "home" && <LandingView session={session} onNavigate={navigate} />}
+      {route === "try" && <TryView session={session} onSession={setSession} onNavigate={navigate} />}
+      {route === "how" && <HowView onNavigate={navigate} />}
+
+      <main className="main-container" hidden={immersive}>
         {route === "quickstart" && (
           <QuickStartView serviceUrl={serviceUrl} onNavigate={navigate} />
         )}
         {route === "dashboard" && (
           <DashboardView
+            key={session.apiKey || "anon"}
+            session={session}
+            onSession={setSession}
             serviceUrl={serviceUrl}
             onServiceUrlChange={handleServiceUrlChange}
             demoState={demoState}
@@ -215,14 +255,14 @@ export function App() {
         {route === "design-system" && <DesignSystemView />}
       </main>
 
-      <footer className="footer">
+      <footer className="footer" hidden={immersive}>
         <div className="footer-inner">
           <div>
             <strong>BillingProof</strong> · Verification as a Service — Verify your payment integrations before incidents hit production
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
             <span className="hide-sm">
-              Press <span className="kbd">1</span>–<span className="kbd">3</span> to switch views
+              Press <span className="kbd">1</span>–<span className="kbd">4</span> to switch views
             </span>
             <a
               href="#/design-system"
