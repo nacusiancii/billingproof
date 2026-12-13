@@ -38,7 +38,7 @@ func ExecuteTrace(
 	ctx context.Context,
 	steps []ChaosStep,
 	drv driver.Driver,
-	shadowProxy *proxy.ShadowProxy,
+	shadowProxy proxy.Backend,
 	rng *RNG,
 ) (*TraceExecOutcome, error) {
 	meta := drv.Meta()
@@ -226,7 +226,7 @@ func ExecuteTrace(
 
 type ChaosRunOptions struct {
 	Driver driver.Driver
-	Proxy  *proxy.ShadowProxy
+	Proxy  proxy.Backend
 	Seed   uint32
 	Only   []InvariantID
 }
@@ -1076,7 +1076,7 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 
 type VerifyOptions struct {
 	Driver      driver.Driver
-	Proxy       *proxy.ShadowProxy
+	Proxy       proxy.Backend
 	Seed        uint32
 	Only        []InvariantID
 	SummaryHint string
@@ -1178,7 +1178,7 @@ func ReplayAndShrinkIncident(
 	events []ReplayEvent,
 	condition string,
 	drv driver.Driver,
-	shadowProxy *proxy.ShadowProxy,
+	shadowProxy proxy.Backend,
 ) (*ReplayResult, error) {
 	rng := NewRNG(RandomSeed(10_000, 99_999))
 	credits := drv.Meta().IncludedCreditsPerCycle

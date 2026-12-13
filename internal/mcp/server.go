@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/nacusiancii/billingproof/internal/client"
 	"github.com/nacusiancii/billingproof/internal/config"
@@ -274,18 +275,40 @@ func (s *Server) listTools() []toolDefinition {
 	}
 }
 
+func (s *Server) activeClient() *client.Client {
+	if s.opts.LocalOnly {
+		return nil
+	}
+	s.mu.Lock()
+	c := s.client
+	s.mu.Unlock()
+	if c != nil {
+		return c
+	}
+	if cfg, err := config.Load(); err == nil && cfg.APIKey != "" && cfg.ServiceURL != "" {
+		c = client.New(cfg.ServiceURL, cfg.APIKey)
+		s.mu.Lock()
+		s.client = c
+		s.mu.Unlock()
+		return c
+	}
+	return nil
+}
+
 func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMessage) map[string]any {
+	toolCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
 	switch name {
 	case "billingproof_verify":
-		return s.toolVerify(ctx, rawArgs)
+		return s.toolVerify(toolCtx, rawArgs)
 	case "billingproof_replay_incident":
-		return s.toolReplay(ctx, rawArgs)
+		return s.toolReplay(toolCtx, rawArgs)
 	case "billingproof_generate_tests":
-		return s.toolGenerateTests(ctx, rawArgs)
+		return s.toolGenerateTests(toolCtx, rawArgs)
 	case "billingproof_budget_status":
-		return s.toolBudgetStatus(ctx)
+		return s.toolBudgetStatus(toolCtx)
 	case "billingproof_topup_credits":
-		return s.toolTopUp(ctx)
+		return s.toolTopUp(toolCtx)
 	default:
 		return toolError(fmt.Sprintf("unknown tool: %s", name))
 	}
@@ -308,13 +331,14 @@ func (s *Server) toolVerify(ctx context.Context, rawArgs json.RawMessage) map[st
 	}
 
 	// Pre-flight breaker check against Service Layer (or local)
-	if s.client != nil {
-		b, err := s.client.GetBudget(ctx)
+	svcClient := s.activeClient()
+	if svcClient != nil {
+		b, err := svcClient.GetBudget(ctx)
 		if err != nil {
 			return toolError("failed to check budget with Service Layer: " + err.Error())
 		}
 		if b.BreakerTripped || b.BreakerUsed >= b.BreakerLimit {
-			topup, _ := s.client.CreateTopUp(ctx)
+			topup, _ := svcClient.CreateTopUp(ctx)
 			url := ""
 			if topup != nil {
 				url = topup.CheckoutURL
@@ -327,6 +351,19 @@ func (s *Server) toolVerify(ctx context.Context, rawArgs json.RawMessage) map[st
 				"breakerUsed":           b.BreakerUsed,
 				"breakerLimit":          b.BreakerLimit,
 				"next_action":           "Stop looping. Call billingproof_topup_credits or ask the user to approve a Stripe Checkout top-up.",
+			})
+		}
+	} else {
+		s.mu.Lock()
+		used, limit := s.localTransitionsUsed, s.localBreakerLimit
+		s.mu.Unlock()
+		if used >= limit {
+			return toolErrorJSON(map[string]any{
+				"error":        "CIRCUIT_BREAKER_TRIPPED",
+				"message":      fmt.Sprintf("Local circuit breaker paused at %d/%d transitions.", used, limit),
+				"breakerUsed":  used,
+				"breakerLimit": limit,
+				"next_action":  "Stop looping. Run `billingproof init` to connect Stripe top-ups or restart the MCP session.",
 			})
 		}
 	}
@@ -368,8 +405,8 @@ func (s *Server) toolVerify(ctx context.Context, rawArgs json.RawMessage) map[st
 		}
 	}
 
-	if s.client != nil {
-		recResp, err := s.client.RecordRun(ctx, client.RecordRunRequest{
+	if svcClient != nil {
+		recResp, err := svcClient.RecordRun(ctx, client.RecordRunRequest{
 			RunID:               run.RunID,
 			TargetName:          run.TargetName,
 			Transitions:         run.MeteredTransitions,
@@ -507,8 +544,8 @@ func (s *Server) toolBudgetStatus(ctx context.Context) map[string]any {
 		proxyURL = s.opts.Proxy.URL()
 	}
 
-	if s.client != nil {
-		b, err := s.client.GetBudget(ctx)
+	if svcClient := s.activeClient(); svcClient != nil {
+		b, err := svcClient.GetBudget(ctx)
 		if err != nil {
 			return toolError("budget check failed: " + err.Error())
 		}
@@ -558,10 +595,11 @@ func (s *Server) toolBudgetStatus(ctx context.Context) map[string]any {
 }
 
 func (s *Server) toolTopUp(ctx context.Context) map[string]any {
-	if s.client == nil {
+	svcClient := s.activeClient()
+	if svcClient == nil {
 		return toolError("Service Layer not configured (running in LOCAL_SIM mode). Run `billingproof init --service-url <url>` to connect Stripe top-ups.")
 	}
-	res, err := s.client.CreateTopUp(ctx)
+	res, err := svcClient.CreateTopUp(ctx)
 	if err != nil {
 		return toolError("create top-up failed: " + err.Error())
 	}

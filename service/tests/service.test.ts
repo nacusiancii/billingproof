@@ -8,17 +8,20 @@ import {
   type StripeAdapter,
 } from "../src/stripeService.js";
 
-function createMockStripe() {
+function createMockStripe(delayMs = 0) {
   const customers: string[] = [];
   const meters: Array<{ id: string; event_name: string }> = [];
   const meterEvents: Array<{ event_name: string; identifier: string; customer: string; value: string }> = [];
-  const creditGrants: Array<{ id: string; customer: string; value: number; category: string }> = [];
-  const sessions = new Map<string, { id: string; payment_status: string; url: string }>();
+  const creditGrants: Array<{ id: string; customer: string; value: number; category: string; idempotencyKey?: string }> = [];
+  const sessions = new Map<string, { id: string; payment_status: string; customer: string; amount_total: number; url: string }>();
+
+  const sleep = () => (delayMs > 0 ? new Promise((r) => setTimeout(r, delayMs)) : Promise.resolve());
 
   let seq = 1;
   const adapter: StripeAdapter = {
     customers: {
       async create() {
+        await sleep();
         const id = `cus_mock_${seq++}`;
         customers.push(id);
         return { id };
@@ -37,6 +40,7 @@ function createMockStripe() {
       },
       meterEvents: {
         async create(params) {
+          await sleep();
           meterEvents.push({
             event_name: params.event_name,
             identifier: params.identifier ?? "",
@@ -47,13 +51,15 @@ function createMockStripe() {
         },
       },
       creditGrants: {
-        async create(params) {
+        async create(params, options) {
+          await sleep();
           const id = `credgr_mock_${seq++}`;
           creditGrants.push({
             id,
             customer: String(params.customer),
             value: Number(params.amount.monetary?.value ?? 0),
             category: String(params.category ?? ""),
+            idempotencyKey: options?.idempotencyKey,
           });
           return { id };
         },
@@ -62,15 +68,27 @@ function createMockStripe() {
     checkout: {
       sessions: {
         async create(params) {
+          await sleep();
           const id = `cs_test_mock_${seq++}`;
           const url = `https://checkout.stripe.test/pay/${id}`;
-          sessions.set(id, { id, payment_status: "unpaid", url });
-          void params;
+          sessions.set(id, {
+            id,
+            payment_status: "unpaid",
+            customer: String(params.customer ?? ""),
+            amount_total: 1000,
+            url,
+          });
           return { id, url };
         },
         async retrieve(id) {
+          await sleep();
           const s = sessions.get(id);
-          return { id, payment_status: s?.payment_status ?? "unpaid" };
+          return {
+            id,
+            payment_status: s?.payment_status ?? "unpaid",
+            customer: s?.customer ?? null,
+            amount_total: s?.amount_total ?? null,
+          };
         },
       },
     },
@@ -85,6 +103,15 @@ function createMockStripe() {
     markPaid(sessionId: string) {
       const s = sessions.get(sessionId);
       if (s) s.payment_status = "paid";
+    },
+    seedForeignPaidSession(sessionId: string, customer: string) {
+      sessions.set(sessionId, {
+        id: sessionId,
+        payment_status: "paid",
+        customer,
+        amount_total: 1000,
+        url: `https://checkout.stripe.test/pay/${sessionId}`,
+      });
     },
   };
 }
@@ -108,18 +135,23 @@ test("2. Multi-tenant isolation, shared meters, idempotent outcome metering, bre
     stripeClient: mock.adapter,
   });
 
-  const app = createApp(service);
+  const app = createApp(service, { accountRateLimitPerHour: 0 });
   const server = await new Promise<import("node:http").Server>((resolve) => {
     const s = app.listen(0, "127.0.0.1", () => resolve(s));
   });
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
   try {
-    // Health endpoint
     const healthRes = await fetch(`${base}/health`);
     assert.equal(healthRes.status, 200);
 
-    // Create Tenant A and Tenant B
+    // Prototype pollution / __proto__ auth bypass MUST return 401
+    for (const badKey of ["__proto__", "constructor", "prototype", "toString"]) {
+      const r = await fetch(`${base}/v1/budget`, { headers: { "X-API-Key": badKey } });
+      assert.equal(r.status, 401, `Expected 401 for key=${badKey}`);
+    }
+    assert.equal(({} as Record<string, unknown>).lastCheckoutUrl, undefined);
+
     const acctA = (await (
       await fetch(`${base}/v1/accounts`, {
         method: "POST",
@@ -149,7 +181,6 @@ test("2. Multi-tenant isolation, shared meters, idempotent outcome metering, bre
       mock.meters.map((m) => m.event_name),
       ["bp_chaos_transition", "bp_defect_caught"]
     );
-    // Both tenants received isolated $5 starter Credit Grants
     assert.equal(mock.creditGrants.length, 2);
 
     // Tenant A records a run with 10 transitions + 2 failing invariants -> $0.10 + $1.00 = $1.10
@@ -174,7 +205,7 @@ test("2. Multi-tenant isolation, shared meters, idempotent outcome metering, bre
     assert.equal(runA1.receipt.defectsMetered, 2);
     assert.equal(runA1.receipt.remainingCreditsCents, 390);
 
-    // Tenant A re-runs on same target with SAME 2 defects -> 0 new outcome fees!
+    // Tenant A re-runs on same target with SAME 2 defects -> 0 new outcome fees
     const runA2 = (await (
       await fetch(`${base}/v1/runs`, {
         method: "POST",
@@ -195,7 +226,7 @@ test("2. Multi-tenant isolation, shared meters, idempotent outcome metering, bre
     assert.equal(runA2.receipt.defectsMetered, 0);
     assert.equal(runA2.receipt.outcomeCostCents, 0);
 
-    // Tenant B is completely isolated: still has full $5.00 budget, 0 runs, AND gets charged for ITS OWN defects on VibeSynth AI
+    // Tenant B is isolated
     const budgetB0 = (await (
       await fetch(`${base}/v1/budget`, { headers: { "X-API-Key": acctB.apiKey } })
     ).json()) as { remainingCreditsCents: number; breakerUsed: number; uniqueDefectsCaught: string[] };
@@ -218,10 +249,10 @@ test("2. Multi-tenant isolation, shared meters, idempotent outcome metering, bre
         }),
       })
     ).json()) as { receipt: { defectsMetered: number; breakerTripped: boolean } };
-    assert.equal(runB1.receipt.defectsMetered, 1, "Tenant B defect tracking must be isolated from Tenant A");
+    assert.equal(runB1.receipt.defectsMetered, 1);
     assert.equal(runB1.receipt.breakerTripped, true);
 
-    // Tenant B's next run hits circuit breaker -> HTTP 402 + Checkout URL!
+    // Next run hits circuit breaker -> HTTP 402 + Checkout URL
     const blockedRes = await fetch(`${base}/v1/runs`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-API-Key": acctB.apiKey },
@@ -237,7 +268,23 @@ test("2. Multi-tenant isolation, shared meters, idempotent outcome metering, bre
     assert.equal(blockedBody.error, "CIRCUIT_BREAKER_TRIPPED");
     assert.ok(blockedBody.checkoutUrl.startsWith("https://checkout.stripe.test/"));
 
-    // Confirming an UNPAID Checkout session MUST return 409!
+    // Foreign unmapped paid session MUST be rejected (404), and cross-tenant session MUST be rejected (403)
+    mock.seedForeignPaidSession("cs_test_foreign_paid", "cus_someone_else");
+    const foreignRes = await fetch(`${base}/v1/topup/confirm`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-API-Key": acctB.apiKey },
+      body: JSON.stringify({ sessionId: "cs_test_foreign_paid" }),
+    });
+    assert.equal(foreignRes.status, 404);
+
+    const crossTenantRes = await fetch(`${base}/v1/topup/confirm`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-API-Key": acctA.apiKey },
+      body: JSON.stringify({ sessionId: blockedBody.sessionId }),
+    });
+    assert.equal(crossTenantRes.status, 403);
+
+    // Unpaid session -> 409
     const unpaidRes = await fetch(`${base}/v1/topup/confirm`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-API-Key": acctB.apiKey },
@@ -245,7 +292,7 @@ test("2. Multi-tenant isolation, shared meters, idempotent outcome metering, bre
     });
     assert.equal(unpaidRes.status, 409);
 
-    // Once Stripe marks the session paid, GET /topup/success credits +$10.00 / +100 transitions
+    // Mark paid and confirm -> 200
     mock.markPaid(blockedBody.sessionId);
     const paidRes = await fetch(`${base}/topup/success?session_id=${encodeURIComponent(blockedBody.sessionId)}`);
     assert.equal(paidRes.status, 200);
@@ -254,7 +301,7 @@ test("2. Multi-tenant isolation, shared meters, idempotent outcome metering, bre
     assert.equal(paidBody.budget.breakerLimit, 300);
     assert.equal(paidBody.budget.breakerTripped, false);
 
-    // Replaying the SAME paid Checkout session MUST return 409!
+    // Replay -> 409
     const replayRes = await fetch(`${base}/v1/topup/confirm`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-API-Key": acctB.apiKey },
@@ -262,7 +309,7 @@ test("2. Multi-tenant isolation, shared meters, idempotent outcome metering, bre
     });
     assert.equal(replayRes.status, 409);
 
-    // Run history per tenant is isolated
+    // Run history isolation
     const runsA = (await (
       await fetch(`${base}/v1/runs`, { headers: { "X-API-Key": acctA.apiKey } })
     ).json()) as { runs: Array<{ runId: string }> };
@@ -271,6 +318,100 @@ test("2. Multi-tenant isolation, shared meters, idempotent outcome metering, bre
     ).json()) as { runs: Array<{ runId: string }> };
     assert.equal(runsA.runs.length, 2);
     assert.equal(runsB.runs.length, 1);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("3. Concurrency safety: parallel confirmTopUp never double-credits, parallel duplicate runId is idempotent, breaker cannot be overrun, and account rate limit works", async () => {
+  const mock = createMockStripe(15); // 15ms async Stripe latency to expose any TOCTOU race
+  const service = new BillingProofService({
+    stripeSecretKey: "sk_test_mock_key",
+    publicUrl: "https://billingproof.test",
+    dataFile: ":memory:",
+    stripeClient: mock.adapter,
+  });
+
+  const app = createApp(service, { accountRateLimitPerHour: 2 });
+  const server = await new Promise<import("node:http").Server>((resolve) => {
+    const s = app.listen(0, "127.0.0.1", () => resolve(s));
+  });
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  try {
+    // Rate limiter allows 2 accounts/hour, blocks 3rd with 429
+    const r1 = await fetch(`${base}/v1/accounts`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    assert.equal(r1.status, 201);
+    const acct = (await r1.json()) as { apiKey: string };
+    const r2 = await fetch(`${base}/v1/accounts`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    assert.equal(r2.status, 201);
+    const r3 = await fetch(`${base}/v1/accounts`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    assert.equal(r3.status, 429);
+
+    // 1. 5 parallel confirmTopUp calls on ONE paid session -> exactly ONE 200 and FOUR 409s
+    const topup = (await (
+      await fetch(`${base}/v1/topup`, { method: "POST", headers: { "X-API-Key": acct.apiKey } })
+    ).json()) as { sessionId: string };
+    mock.markPaid(topup.sessionId);
+
+    const grantsBefore = mock.creditGrants.length;
+    const confirmResponses = await Promise.all(
+      Array.from({ length: 5 }, () =>
+        fetch(`${base}/topup/success?session_id=${encodeURIComponent(topup.sessionId)}`)
+      )
+    );
+    const statuses = confirmResponses.map((r) => r.status).sort();
+    assert.deepEqual(statuses, [200, 409, 409, 409, 409], `Expected single 200 + four 409s, got ${statuses}`);
+    assert.equal(mock.creditGrants.length - grantsBefore, 1, "Must create exactly ONE paid Credit Grant");
+    assert.equal(mock.creditGrants[mock.creditGrants.length - 1].idempotencyKey, `topup_grant_${topup.sessionId}`);
+
+    const budgetAfterTopup = (await (
+      await fetch(`${base}/v1/budget`, { headers: { "X-API-Key": acct.apiKey } })
+    ).json()) as { topUpCreditsCents: number; breakerLimit: number };
+    assert.equal(budgetAfterTopup.topUpCreditsCents, 1000);
+    assert.equal(budgetAfterTopup.breakerLimit, 300);
+
+    // 2. 5 parallel POST /v1/runs with SAME runId -> metered ONCE (12 transitions, not 60)
+    const dupResponses = await Promise.all(
+      Array.from({ length: 5 }, () =>
+        fetch(`${base}/v1/runs`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-API-Key": acct.apiKey },
+          body: JSON.stringify({
+            runId: "run_race_same",
+            targetName: "RaceApp",
+            transitions: 12,
+            failingInvariantIds: ["INV-IDEM"],
+          }),
+        }).then((r) => r.json() as Promise<{ idempotentReplay: boolean; receipt: { breakerUsed: number } }>)
+      )
+    );
+    const nonReplays = dupResponses.filter((d) => !d.idempotentReplay);
+    assert.equal(nonReplays.length, 1, "Exactly one call should execute; 4 should be idempotent replays");
+    const budgetAfterDup = (await (
+      await fetch(`${base}/v1/budget`, { headers: { "X-API-Key": acct.apiKey } })
+    ).json()) as { breakerUsed: number };
+    assert.equal(budgetAfterDup.breakerUsed, 12);
+
+    // 3. 30 parallel unique runs of 12 transitions each against remaining 288 (limit 300) -> 24 succeed (12 + 24*12 = 300), 6 get 402!
+    const burstStatuses = await Promise.all(
+      Array.from({ length: 30 }, (_, idx) =>
+        fetch(`${base}/v1/runs`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-API-Key": acct.apiKey },
+          body: JSON.stringify({
+            runId: `run_burst_${idx}`,
+            targetName: "RaceApp",
+            transitions: 12,
+            failingInvariantIds: [],
+          }),
+        }).then((r) => r.status)
+      )
+    );
+    const okCount = burstStatuses.filter((s) => s === 200).length;
+    const blockedCount = burstStatuses.filter((s) => s === 402).length;
+    assert.equal(okCount, 24, `Expected 24 allowed runs to hit 300/300 exactly, got ${okCount}`);
+    assert.equal(blockedCount, 6, `Expected 6 runs blocked with 402, got ${blockedCount}`);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

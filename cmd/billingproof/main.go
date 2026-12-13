@@ -165,7 +165,8 @@ func cmdVerify(args []string) error {
 	webhookSecret := fs.String("webhook-secret", "", "Override Stripe webhook signing secret")
 	onlyFlag := fs.String("only", "", "Comma-separated invariant IDs to run (e.g. INV-IDEM,INV-MONO)")
 	seedFlag := fs.Uint("seed", 0, "Optional deterministic PRNG seed")
-	proxyPortFlag := fs.Int("proxy-port", defaultProxyPort(0), "Embedded STRIPE_API_BASE shadow proxy port (0 = ephemeral)")
+	proxyPortFlag := fs.Int("proxy-port", defaultProxyPort(0), "Embedded STRIPE_API_BASE shadow proxy port (0 = ephemeral; auto-attaches if standalone proxy runs on this port)")
+	proxyURLFlag := fs.String("proxy-url", os.Getenv("BILLINGPROOF_PROXY_URL"), "Connect to an already-running standalone `billingproof proxy` URL (e.g. http://127.0.0.1:4299)")
 	summaryHint := fs.String("summary-hint", "", "Optional summary note for this run")
 	serviceURL := fs.String("service-url", "", "Override BillingProof Service Layer URL")
 	minScore := fs.Int("min-score", 0, "Exit non-zero if score is below this threshold")
@@ -237,16 +238,35 @@ func cmdVerify(args []string) error {
 		return err
 	}
 
-	// Start embedded shadow proxy (if preferred port is already bound by standalone proxy, continue cleanly)
-	shadowProxy := proxy.New()
-	if _, err := shadowProxy.Start(*proxyPortFlag); err != nil {
-		shadowProxy = nil
+	// Connect to standalone shadow proxy if requested, or start embedded proxy (auto-attaching if standalone proxy holds --proxy-port)
+	var shadowProxy proxy.Backend
+	if strings.TrimSpace(*proxyURLFlag) != "" {
+		rp, err := proxy.ConnectRemote(*proxyURLFlag)
+		if err != nil {
+			return fmt.Errorf("connect to --proxy-url %s: %w", *proxyURLFlag, err)
+		}
+		shadowProxy = rp
 	} else {
-		defer func() {
-			stopCtx, stopCancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer stopCancel()
-			_ = shadowProxy.Stop(stopCtx)
-		}()
+		lp := proxy.New()
+		if _, err := lp.Start(*proxyPortFlag); err != nil {
+			if *proxyPortFlag > 0 {
+				candidateURL := fmt.Sprintf("http://127.0.0.1:%d", *proxyPortFlag)
+				if rp, rErr := proxy.ConnectRemote(candidateURL); rErr == nil {
+					shadowProxy = rp
+				} else {
+					return fmt.Errorf("failed to bind shadow proxy on port %d (and no BillingProof proxy responded there): %w", *proxyPortFlag, err)
+				}
+			} else {
+				return fmt.Errorf("start embedded shadow proxy: %w", err)
+			}
+		} else {
+			shadowProxy = lp
+			defer func() {
+				stopCtx, stopCancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer stopCancel()
+				_ = lp.Stop(stopCtx)
+			}()
+		}
 	}
 
 	run, err := engine.Verify(ctx, engine.VerifyOptions{

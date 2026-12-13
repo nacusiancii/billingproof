@@ -358,14 +358,23 @@ func (d *JSONDriver) doRequest(ctx context.Context, spec RequestSpec, vars templ
 
 func interpolateURL(tmpl string, vars templateVars) string {
 	s := strings.ReplaceAll(tmpl, "{{baseUrl}}", vars.baseURL)
-	s = strings.ReplaceAll(s, "{{customerId}}", url.QueryEscape(vars.customerID))
-	s = strings.ReplaceAll(s, "{{email}}", url.QueryEscape(vars.email))
 	if vars.hasUnits {
 		s = strings.ReplaceAll(s, "{{units}}", strconv.Itoa(vars.units))
 	}
 	if vars.hasEnabled {
 		s = strings.ReplaceAll(s, "{{enabled}}", strconv.FormatBool(vars.enabled))
 	}
+	if qIdx := strings.Index(s, "?"); qIdx >= 0 {
+		pathPart := s[:qIdx]
+		queryPart := s[qIdx:]
+		pathPart = strings.ReplaceAll(pathPart, "{{customerId}}", url.PathEscape(vars.customerID))
+		pathPart = strings.ReplaceAll(pathPart, "{{email}}", url.PathEscape(vars.email))
+		queryPart = strings.ReplaceAll(queryPart, "{{customerId}}", url.QueryEscape(vars.customerID))
+		queryPart = strings.ReplaceAll(queryPart, "{{email}}", url.QueryEscape(vars.email))
+		return pathPart + queryPart
+	}
+	s = strings.ReplaceAll(s, "{{customerId}}", url.PathEscape(vars.customerID))
+	s = strings.ReplaceAll(s, "{{email}}", url.PathEscape(vars.email))
 	return s
 }
 

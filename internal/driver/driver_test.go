@@ -172,3 +172,13 @@ esac
 		t.Fatalf("unexpected consume: %+v err=%v", out, err)
 	}
 }
+
+func TestExpandEnvPlaceholderEmbedded(t *testing.T) {
+	t.Setenv("BP_TEST_TOKEN", "tok_secret_123")
+	if got := expandEnvPlaceholder("Bearer ${BP_TEST_TOKEN}"); got != "Bearer tok_secret_123" {
+		t.Fatalf("expected embedded env expansion, got %q", got)
+	}
+	if got := expandEnvPlaceholder("Bearer ${BP_UNSET_VAR:-fallback_tok}"); got != "Bearer fallback_tok" {
+		t.Fatalf("expected embedded default expansion, got %q", got)
+	}
+}

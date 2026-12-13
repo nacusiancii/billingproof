@@ -26,7 +26,7 @@ release-binaries:
 	CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -ldflags "$(LDFLAGS)" -o $(DIST_DIR)/billingproof-darwin-arm64 ./cmd/billingproof
 	CGO_ENABLED=0 GOOS=darwin  GOARCH=amd64 go build -ldflags "$(LDFLAGS)" -o $(DIST_DIR)/billingproof-darwin-amd64 ./cmd/billingproof
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags "$(LDFLAGS)" -o $(DIST_DIR)/billingproof-windows-amd64.exe ./cmd/billingproof
-	cd $(DIST_DIR) && sha256sum billingproof-linux-amd64 billingproof-darwin-arm64 billingproof-darwin-amd64 billingproof-windows-amd64.exe > SHA256SUMS
+	cd $(DIST_DIR) && (command -v sha256sum >/dev/null 2>&1 && sha256sum billingproof-linux-amd64 billingproof-darwin-arm64 billingproof-darwin-amd64 billingproof-windows-amd64.exe || shasum -a 256 billingproof-linux-amd64 billingproof-darwin-arm64 billingproof-darwin-amd64 billingproof-windows-amd64.exe) > SHA256SUMS
 
 clean:
 	rm -rf $(BIN_DIR) $(DIST_DIR) service/dist

@@ -40,7 +40,7 @@ echo "Downloading ${ASSET} from ${BASE_URL}..."
 curl -fsSL "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/${ASSET}"
 curl -fsSL "${BASE_URL}/SHA256SUMS" -o "${TMP_DIR}/SHA256SUMS"
 
-EXPECTED="$(grep "  ${ASSET}$" "${TMP_DIR}/SHA256SUMS" | awk '{print $1}')"
+EXPECTED="$(awk -v asset="${ASSET}" '$2 == asset { print $1; exit }' "${TMP_DIR}/SHA256SUMS")"
 if [ -z "$EXPECTED" ]; then
   echo "Checksum entry for ${ASSET} not found in SHA256SUMS" >&2
   exit 1

@@ -3,6 +3,13 @@ import express, { type Express, type NextFunction, type Request, type Response }
 import type { BillingProofService } from "./stripeService.js";
 import type { RecordRunInput } from "./types.js";
 
+export interface AppOptions {
+  /** Max POST /v1/accounts requests per IP per hour (0 = disabled, default 20). */
+  accountRateLimitPerHour?: number;
+  /** Optional shared secret required in X-Provision-Token header on POST /v1/accounts. */
+  provisionToken?: string;
+}
+
 function extractApiKey(req: Request): string {
   const header = req.header("x-api-key")?.trim();
   if (header) return header;
@@ -13,10 +20,14 @@ function extractApiKey(req: Request): string {
   return "";
 }
 
-export function createApp(service: BillingProofService): Express {
+export function createApp(service: BillingProofService, opts: AppOptions = {}): Express {
   const app = express();
   const startedAt = Date.now();
+  const rateLimitPerHour = opts.accountRateLimitPerHour ?? Number(process.env.ACCOUNT_RATE_LIMIT_PER_HOUR ?? 20);
+  const provisionToken = (opts.provisionToken ?? process.env.BILLINGPROOF_PROVISION_TOKEN ?? "").trim();
+  const accountTimestampsByIp = new Map<string, number[]>();
 
+  app.set("trust proxy", 1);
   app.use(cors());
   app.use(express.json({ limit: "1mb" }));
 
@@ -44,6 +55,30 @@ export function createApp(service: BillingProofService): Express {
   });
 
   app.post("/v1/accounts", async (req, res) => {
+    if (provisionToken && req.header("x-provision-token")?.trim() !== provisionToken) {
+      res.status(403).json({
+        error: "PROVISION_TOKEN_REQUIRED",
+        message: "Valid X-Provision-Token header required to create accounts.",
+      });
+      return;
+    }
+
+    if (rateLimitPerHour > 0) {
+      const ip = req.ip || req.socket.remoteAddress || "unknown";
+      const now = Date.now();
+      const cutoff = now - 3600_000;
+      const recent = (accountTimestampsByIp.get(ip) ?? []).filter((ts) => ts > cutoff);
+      if (recent.length >= rateLimitPerHour) {
+        res.status(429).json({
+          error: "RATE_LIMITED",
+          message: `Account creation rate limit (${rateLimitPerHour}/hour) exceeded.`,
+        });
+        return;
+      }
+      recent.push(now);
+      accountTimestampsByIp.set(ip, recent);
+    }
+
     try {
       const body = (req.body ?? {}) as { name?: string; email?: string };
       const created = await service.createAccount({

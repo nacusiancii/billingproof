@@ -118,12 +118,16 @@ For custom auth or database wiring in any language, pass `--driver-cmd "<command
 `render.yaml` configures `service/` for Render's Free Node Web Service:
 
 - Root directory: `service`
-- Build command: `npm ci && npm run build`
+- Build command: `npm ci --include=dev && npm run build`
 - Start command: `npm start`
 - Health check: `GET /health`
 - Required environment variables:
   - `STRIPE_SECRET_KEY` (must be `sk_test_...` or `rk_test_...`; live keys are rejected)
-  - `PUBLIC_URL` (e.g. `https://billingproof-service.onrender.com`)
+  - `PUBLIC_URL` (e.g. `https://billingproof-service.onrender.com`; falls back to `RENDER_EXTERNAL_URL`)
+- Optional environment variables:
+  - `ACCOUNT_RATE_LIMIT_PER_HOUR` (default `20` per IP; set `0` to disable)
+  - `BILLINGPROOF_PROVISION_TOKEN` (if set, `POST /v1/accounts` requires matching `X-Provision-Token` header)
+- Persistence note: Render's Free tier uses an ephemeral `/tmp` filesystem whose state resets on sleep/restart/redeploy. Mount a persistent disk or external store for durable multi-tenant state.
 
 ### Service Endpoints
 

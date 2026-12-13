@@ -84,4 +84,23 @@ func TestShadowProxyMeterIdempotencyAndCanonicalSub(t *testing.T) {
 	if custResp.StatusCode != 200 {
 		t.Fatalf("expected 200 for customer, got %d", custResp.StatusCode)
 	}
+
+	// 5. RemoteProxy connects over HTTP to standalone ShadowProxy and syncs canonical state + meter counts
+	remote, err := ConnectRemote(baseURL)
+	if err != nil {
+		t.Fatalf("ConnectRemote: %v", err)
+	}
+	remote.SetCanonicalSubscription(ShadowSubscription{
+		ID:               "sub_remote_1",
+		Customer:         "cus_123",
+		Status:           "active",
+		Plan:             "pro",
+		CurrentPeriodEnd: 1900000000,
+	})
+	if sub2, ok := p.GetCanonicalSubscription("sub_remote_1"); !ok || sub2.Status != "active" {
+		t.Fatalf("expected remote SetCanonicalSubscription to sync, got %+v ok=%v", sub2, ok)
+	}
+	if got := remote.GetTotalMeteredUnits("cus_123"); got != 35 {
+		t.Fatalf("expected remote GetTotalMeteredUnits=35, got %d", got)
+	}
 }

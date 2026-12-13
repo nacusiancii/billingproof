@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"strings"
+	"regexp"
 )
+
+var envPlaceholderRe = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(:-([^}]*))?\}`)
 
 type BillingStateView struct {
 	Status             string `json:"status"`
@@ -69,20 +71,20 @@ func Load(ctx context.Context, opts LoadOptions) (Driver, error) {
 }
 
 func expandEnvPlaceholder(s string) string {
-	trimmed := strings.TrimSpace(s)
-	if strings.HasPrefix(trimmed, "${") && strings.HasSuffix(trimmed, "}") {
-		inner := trimmed[2 : len(trimmed)-1]
-		if idx := strings.Index(inner, ":-"); idx >= 0 {
-			name := inner[:idx]
-			fallback := inner[idx+2:]
-			if val := os.Getenv(name); val != "" {
-				return val
-			}
-			return fallback
+	return envPlaceholderRe.ReplaceAllStringFunc(s, func(match string) string {
+		parts := envPlaceholderRe.FindStringSubmatch(match)
+		if len(parts) < 2 {
+			return match
 		}
-		return os.Getenv(inner)
-	}
-	return s
+		name := parts[1]
+		if val := os.Getenv(name); val != "" {
+			return val
+		}
+		if len(parts) >= 4 && parts[2] != "" {
+			return parts[3]
+		}
+		return ""
+	})
 }
 
 func overrideURLOrigin(rawURL, targetURL string) string {

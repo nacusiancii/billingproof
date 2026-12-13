@@ -43,7 +43,6 @@ func generateRegressionTestCode(inv InvariantResult, meta driver.Metadata, drive
 	driverPathJSON, _ := json.Marshal(driverPath)
 	testTitleJSON, _ := json.Marshal(testTitle)
 	webhookURLJSON, _ := json.Marshal(meta.WebhookURL)
-	webhookSecretJSON, _ := json.Marshal(meta.WebhookSecret)
 
 	return fmt.Sprintf(`import test from "node:test";
 import assert from "node:assert/strict";
@@ -63,19 +62,22 @@ test(%s, async () => {
   const driverPath = process.env.BILLINGPROOF_DRIVER || %s;
   const targetUrl = process.env.TARGET_URL || "";
   const webhookUrl = %s;
-  const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET || %s;
+  const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET || "";
 
-  // Option A: Verify via BillingProof CLI if installed in PATH
+  // Option A: Verify via BillingProof CLI if driverPath is configured
   if (driverPath) {
     const args = ["verify", "--local", "--json", "--driver", driverPath, "--only", %q];
     if (targetUrl) args.push("--target-url", targetUrl);
+    if (webhookSecret) args.push("--webhook-secret", webhookSecret);
     const out = execFileSync("billingproof", args, { encoding: "utf8" });
     const report = JSON.parse(out);
-    assert.equal(report.score, report.max_score, "Expected %s to pass: " + JSON.stringify(report.failing));
+    const failing = (report.invariants || []).filter((i) => !i.passed);
+    assert.equal(report.score, report.maxScore, "Expected %s to pass: " + JSON.stringify(failing));
     return;
   }
 
-  // Option B: Direct signed webhook smoke check
+  // Option B: Direct signed webhook smoke check (requires STRIPE_WEBHOOK_SECRET)
+  assert.ok(webhookSecret, "Set STRIPE_WEBHOOK_SECRET to run direct webhook check");
   const payload = JSON.stringify({
     id: "evt_reg_" + crypto.randomBytes(4).toString("hex"),
     object: "event",
@@ -98,7 +100,6 @@ test(%s, async () => {
 		string(testTitleJSON),
 		string(driverPathJSON),
 		string(webhookURLJSON),
-		string(webhookSecretJSON),
 		string(inv.ID),
 		string(inv.ID),
 		credits,

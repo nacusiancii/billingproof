@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -13,6 +14,16 @@ import (
 	"sync"
 	"time"
 )
+
+// Backend is the interface used by the chaos engine to coordinate canonical
+// subscription state and observe outgoing Stripe meter events — implemented by
+// both an in-process ShadowProxy and a RemoteProxy client pointing at a
+// standalone `billingproof proxy` process.
+type Backend interface {
+	URL() string
+	SetCanonicalSubscription(sub ShadowSubscription)
+	GetTotalMeteredUnits(customerID string) int
+}
 
 type RecordedMeterEvent struct {
 	Timestamp  int64  `json:"timestamp"`
@@ -201,7 +212,31 @@ func (p *ShadowProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		p.mu.RUnlock()
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":            true,
+			"service":       "billingproof-proxy",
 			"subscriptions": subCount,
+		})
+		return
+	}
+
+	if r.Method == http.MethodPut && strings.HasPrefix(pathname, "/__proxy/subscriptions/") {
+		var sub ShadowSubscription
+		if err := json.Unmarshal(bodyBytes, &sub); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		if sub.ID == "" {
+			sub.ID, _ = url.PathUnescape(strings.TrimPrefix(pathname, "/__proxy/subscriptions/"))
+		}
+		p.SetCanonicalSubscription(sub)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": sub.ID})
+		return
+	}
+
+	if r.Method == http.MethodGet && pathname == "/__proxy/meter_events" {
+		cid := r.URL.Query().Get("customerId")
+		writeJSON(w, http.StatusOK, map[string]any{
+			"customerId": cid,
+			"totalUnits": p.GetTotalMeteredUnits(cid),
 		})
 		return
 	}
@@ -332,4 +367,67 @@ func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(body)
+}
+
+// RemoteProxy connects to an already-running standalone `billingproof proxy`.
+type RemoteProxy struct {
+	baseURL string
+	client  *http.Client
+}
+
+func ConnectRemote(baseURL string) (*RemoteProxy, error) {
+	clean := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	c := &http.Client{Timeout: 3 * time.Second}
+	resp, err := c.Get(clean + "/__proxy/health")
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("proxy health returned HTTP %d", resp.StatusCode)
+	}
+	var health struct {
+		OK      bool   `json:"ok"`
+		Service string `json:"service"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&health); err != nil || !health.OK {
+		return nil, fmt.Errorf("endpoint at %s is not a BillingProof shadow proxy", clean)
+	}
+	return &RemoteProxy{baseURL: clean, client: c}, nil
+}
+
+func (r *RemoteProxy) URL() string {
+	return r.baseURL
+}
+
+func (r *RemoteProxy) SetCanonicalSubscription(sub ShadowSubscription) {
+	b, err := json.Marshal(sub)
+	if err != nil {
+		return
+	}
+	req, err := http.NewRequest(http.MethodPut, r.baseURL+"/__proxy/subscriptions/"+url.PathEscape(sub.ID), bytes.NewReader(b))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := r.client.Do(req)
+	if err == nil {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+	}
+}
+
+func (r *RemoteProxy) GetTotalMeteredUnits(customerID string) int {
+	resp, err := r.client.Get(r.baseURL + "/__proxy/meter_events?customerId=" + url.QueryEscape(customerID))
+	if err != nil {
+		return 0
+	}
+	defer resp.Body.Close()
+	var out struct {
+		TotalUnits int `json:"totalUnits"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return 0
+	}
+	return out.TotalUnits
 }
