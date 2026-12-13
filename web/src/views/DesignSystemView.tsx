@@ -35,7 +35,7 @@ export function DesignSystemView() {
         <h1 className="section-title">Precision Instrument</h1>
         <p className="section-desc">
           Light-first, hairline-bordered, tabular-numeral design language built for developer productivity.
-          Zero decorative gradients, zero AI-slop filler copy, restrained motion (Reverb Rule).
+          No decorative gradients, no filler copy, and motion reserved for state changes.
         </p>
 
         <div className="grid-3" style={{ marginTop: 18 }}>
@@ -60,7 +60,7 @@ export function DesignSystemView() {
               03 · KEYBOARD &amp; CLIPBOARD
             </div>
             <p style={{ margin: "6px 0 0", fontSize: 13, color: "var(--text-secondary)" }}>
-              Keys <span className="kbd">1</span>–<span className="kbd">4</span> jump across views instantly. Every CLI snippet and Stripe ID copies in one click.
+              Keys <span className="kbd">1</span>–<span className="kbd">3</span> jump across views instantly. Every CLI snippet and Stripe ID copies in one click.
             </p>
           </div>
         </div>
@@ -165,7 +165,7 @@ export function DesignSystemView() {
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
             <IdChip label="customer" value="cus_S9pSandboxDemo" />
             <IdChip label="meter" value="mtr_test_bp_defect_caught" />
-            <IdChip label="grant" value="cg_test_starter_500usd" />
+            <IdChip label="grant" value="credgr_demo_starter_500usd" />
           </div>
         </section>
 

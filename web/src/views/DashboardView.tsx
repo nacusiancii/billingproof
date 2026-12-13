@@ -28,9 +28,20 @@ import {
   CopyButton,
   IdChip,
   formatCents,
+  formatModeLabel,
   formatRelativeTime,
   isSafeHttpUrl,
 } from "../components/Primitives";
+
+type DisplayCurrency = "USD" | "EUR" | "GBP" | "INR";
+
+// Approximate display-only FX rates. All metering and Credit Grants settle in USD.
+const DISPLAY_FX: Record<DisplayCurrency, number> = {
+  USD: 1,
+  EUR: 0.92,
+  GBP: 0.79,
+  INR: 84,
+};
 
 export function DashboardView({
   serviceUrl,
@@ -57,6 +68,8 @@ export function DashboardView({
   const [teamName, setTeamName] = useState("");
   const [teamEmail, setTeamEmail] = useState("");
   const [provisionToken, setProvisionToken] = useState("");
+  const [showProvisionToken, setShowProvisionToken] = useState(false);
+  const [currency, setCurrency] = useState<DisplayCurrency>("USD");
 
   const [liveBudget, setLiveBudget] = useState<BudgetView | null>(null);
   const [liveRuns, setLiveRuns] = useState<StoredRun[]>([]);
@@ -105,15 +118,36 @@ export function DashboardView({
   }, [mode, apiKey, serviceUrl, connectNonce, loadLiveData]);
 
   const budget: BudgetView | null = mode === "live" ? liveBudget : demoState.budget;
+  const overageCents = budget
+    ? Math.max(0, budget.totalSpentCents - budget.starterCreditsCents - budget.topUpCreditsCents)
+    : 0;
   const runs: StoredRun[] = mode === "live" ? liveRuns : demoState.runs;
   const meterEvents: MeterEventRow[] =
     mode === "live" ? deriveMeterEventsFromRuns(liveRuns) : demoState.meterEvents;
 
   const filteredRuns = runs.filter((r) => {
     if (filterMode === "failing") return r.failingInvariantIds.length > 0;
-    if (filterMode === "passing") return r.failingInvariantIds.length === 0;
+    if (filterMode === "passing") return r.score === r.maxScore && r.heldOutPassed === true;
     return true;
   });
+
+  const money = (cents: number): string => {
+    if (currency === "USD") return formatCents(cents);
+    return new Intl.NumberFormat("en", {
+      style: "currency",
+      currency,
+      maximumFractionDigits: currency === "INR" ? 0 : 2,
+    }).format((cents / 100) * DISPLAY_FX[currency]);
+  };
+
+  const switchToDemo = () => {
+    requestSeqRef.current++;
+    setMode("demo");
+    setLoading(false);
+    setError(null);
+    setNotice(null);
+    setPendingCheckout(null);
+  };
 
   const handleConnectExisting = (e: React.FormEvent) => {
     e.preventDefault();
@@ -229,11 +263,11 @@ export function DashboardView({
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
           {mode === "demo" ? (
             <>
-              <Badge tone="indigo" dot>
-                Instant Sandbox Demo
+              <Badge tone="warn" dot>
+                DEMO DATA
               </Badge>
               <span style={{ fontSize: 13 }}>
-                No login required. Runs you trigger in <strong>Chaos Lab</strong> update this ledger live.
+                Simulated tenant, no login. Runs you trigger in <strong>Chaos Lab</strong> update this ledger.
               </span>
             </>
           ) : (
@@ -248,7 +282,25 @@ export function DashboardView({
           )}
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+          <label
+            style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--text-secondary)" }}
+          >
+            <span>Display</span>
+            <select
+              className="input"
+              aria-label="Display currency"
+              value={currency}
+              onChange={(e) => setCurrency(e.target.value as DisplayCurrency)}
+              style={{ width: "auto", height: 30, padding: "0 6px", fontSize: 12 }}
+            >
+              {(Object.keys(DISPLAY_FX) as DisplayCurrency[]).map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </label>
           {mode === "live" && (
             <>
               <button
@@ -260,15 +312,7 @@ export function DashboardView({
                 <RefreshCw size={13} />
                 Refresh
               </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => {
-                  setMode("demo");
-                  setError(null);
-                  setNotice(null);
-                }}
-              >
+              <button type="button" className="btn btn-sm" onClick={switchToDemo}>
                 Switch to Demo
               </button>
             </>
@@ -377,17 +421,32 @@ export function DashboardView({
                 </div>
               </div>
               <div>
-                <label className="label" htmlFor="bp-prov-token">
-                  X-Provision-Token (required if dev Railway gate is active)
-                </label>
-                <input
-                  id="bp-prov-token"
-                  type="password"
-                  className="input"
-                  value={provisionToken}
-                  onChange={(e) => setProvisionToken(e.target.value)}
-                  placeholder="Optional provision token"
-                />
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  style={{ padding: "0 4px", height: 24 }}
+                  aria-expanded={showProvisionToken}
+                  aria-controls="bp-prov-token-field"
+                  onClick={() => setShowProvisionToken((v) => !v)}
+                >
+                  {showProvisionToken ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                  Dev provision token (optional)
+                </button>
+                {showProvisionToken && (
+                  <div id="bp-prov-token-field" style={{ marginTop: 6 }}>
+                    <label className="label" htmlFor="bp-prov-token">
+                      <code>X-Provision-Token</code>, only if the hosted dev instance gates sign-up
+                    </label>
+                    <input
+                      id="bp-prov-token"
+                      type="password"
+                      className="input"
+                      value={provisionToken}
+                      onChange={(e) => setProvisionToken(e.target.value)}
+                      placeholder="Provision token"
+                    />
+                  </div>
+                )}
               </div>
               <div>
                 <button
@@ -451,14 +510,7 @@ export function DashboardView({
                 Retry Connection
               </button>
             )}
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => {
-                setMode("demo");
-                setError(null);
-              }}
-            >
+            <button type="button" className="btn btn-sm" onClick={switchToDemo}>
               Switch to Sandbox Demo
             </button>
           </div>
@@ -521,14 +573,24 @@ export function DashboardView({
           <div className="kpi-label">
             <span>Remaining Credits</span>
             <Badge tone={budget.remainingCreditsCents > 100 ? "pass" : "warn"}>
-              {budget.mode}
+              {formatModeLabel(budget.mode)}
             </Badge>
           </div>
-          <div className="kpi-value">{formatCents(budget.remainingCreditsCents)}</div>
+          <div className="kpi-value">{money(budget.remainingCreditsCents)}</div>
           <div className="kpi-sub">
-            Starter <span className="tabular">{formatCents(budget.starterCreditsCents)}</span> + Top-ups{" "}
-            <span className="tabular">{formatCents(budget.topUpCreditsCents)}</span>
+            Starter <span className="tabular">{money(budget.starterCreditsCents)}</span> + Top-ups{" "}
+            <span className="tabular">{money(budget.topUpCreditsCents)}</span>
           </div>
+          {overageCents > 0 && (
+            <div className="kpi-sub" style={{ color: "var(--status-fail)", fontWeight: 600 }}>
+              Overage: <span className="tabular">{money(overageCents)}</span>
+            </div>
+          )}
+          {currency !== "USD" && (
+            <div className="kpi-sub" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+              Display preview in {currency} (approx.). Billed in USD.
+            </div>
+          )}
         </div>
 
         <div className="card card-padded">
@@ -538,10 +600,10 @@ export function DashboardView({
               Compute + Outcome
             </span>
           </div>
-          <div className="kpi-value">{formatCents(budget.totalSpentCents)}</div>
+          <div className="kpi-value">{money(budget.totalSpentCents)}</div>
           <div className="kpi-sub">
-            Compute <span className="tabular">{formatCents(budget.computeSpentCents)}</span> · Outcome{" "}
-            <span className="tabular">{formatCents(budget.outcomeSpentCents)}</span>
+            Compute <span className="tabular">{money(budget.computeSpentCents)}</span> · Outcome{" "}
+            <span className="tabular">{money(budget.outcomeSpentCents)}</span>
           </div>
         </div>
 
@@ -568,7 +630,7 @@ export function DashboardView({
           <div className="kpi-label">
             <span>Unique Defects Caught</span>
             <span className="mono" style={{ fontSize: 11 }}>
-              $0.50 once
+              {money(50)} once
             </span>
           </div>
           <div className="kpi-value">{budget.uniqueDefectsCaught.length}</div>
@@ -594,7 +656,7 @@ export function DashboardView({
               Click any Stripe ID to copy. BillingProof enforces test/sandbox keys only (<code>sk_live_</code> rejected unconditionally).
             </p>
           </div>
-          <div style={{ display: "flex", gap: 8 }}>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
             <button type="button" className="btn btn-sm" onClick={() => onNavigate("lab")}>
               <FlaskConical size={13} />
               Run Chaos in Lab
@@ -627,7 +689,7 @@ export function DashboardView({
       {/* Runs & Stripe Meter Event Ledger */}
       <section className="card">
         <div className="card-header">
-          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 12, minWidth: 0 }}>
             <div className="segmented" role="group" aria-label="Ledger view">
               <button
                 type="button"
@@ -644,12 +706,17 @@ export function DashboardView({
                 onClick={() => setActiveLedgerTab("meters")}
               >
                 Stripe Meter Events ({meterEvents.length})
+                {mode === "live" && (
+                  <span style={{ marginLeft: 4, color: "var(--text-muted)", fontWeight: 400 }}>
+                    (derived from run receipts)
+                  </span>
+                )}
               </button>
             </div>
           </div>
 
           {activeLedgerTab === "runs" && (
-            <div className="segmented">
+            <div className="segmented" role="group" aria-label="Filter runs">
               {(
                 [
                   ["all", "All"],
@@ -660,6 +727,7 @@ export function DashboardView({
                 <button
                   key={key}
                   type="button"
+                  aria-pressed={filterMode === key}
                   className={`segmented-btn ${filterMode === key ? "active" : ""}`}
                   onClick={() => setFilterMode(key)}
                 >
@@ -725,17 +793,28 @@ export function DashboardView({
                                 PASS
                               </Badge>
                             ) : run.heldOutPassed === false ? (
-                              <Badge tone="neutral">skipped</Badge>
+                              <Badge tone="fail" dot>
+                                FAIL
+                              </Badge>
                             ) : (
                               <span style={{ color: "var(--text-muted)" }}>—</span>
                             )}
                           </td>
-                          <td className="tabular">{run.transitions}</td>
+                          <td className="tabular" style={{ whiteSpace: "nowrap" }}>
+                            {run.transitions}
+                            {run.rawTransitions != null && (
+                              <span style={{ marginLeft: 6, fontSize: 11, color: "var(--text-muted)" }}>
+                                {run.rawTransitions} raw
+                              </span>
+                            )}
+                          </td>
                           <td>
                             <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
                               {run.failingInvariantIds.length === 0 ? (
-                                <span style={{ color: "var(--status-pass)", fontSize: 12 }}>
-                                  All 6 passed
+                                <span style={{ color: "var(--status-pass)", fontSize: 12, whiteSpace: "nowrap" }}>
+                                  {perfect && run.heldOutPassed === true
+                                    ? "All 6 passed"
+                                    : "Targeted check passed"}
                                 </span>
                               ) : (
                                 run.failingInvariantIds.map((id) => (
@@ -747,7 +826,7 @@ export function DashboardView({
                             </div>
                           </td>
                           <td className="tabular" style={{ fontWeight: 600 }}>
-                            {formatCents(run.receipt.costCents)}
+                            {money(run.receipt.costCents)}
                           </td>
                           <td style={{ fontSize: 12, color: "var(--text-muted)", whiteSpace: "nowrap" }}>
                             {formatRelativeTime(run.timestamp)}
@@ -777,9 +856,9 @@ export function DashboardView({
                                     Stripe Meter Receipt Proof
                                   </div>
                                   <div style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
-                                    Compute: <span className="tabular">{run.receipt.transitionsMetered} transitions = {formatCents(run.receipt.computeCostCents)}</span>
+                                    Compute: <span className="tabular">{run.receipt.transitionsMetered} metered transitions = {money(run.receipt.computeCostCents)}</span>
                                     {" · "}
-                                    Outcome: <span className="tabular">{run.receipt.defectsMetered} new defect(s) = {formatCents(run.receipt.outcomeCostCents)}</span>
+                                    Outcome: <span className="tabular">{run.receipt.defectsMetered} new defect(s) = {money(run.receipt.outcomeCostCents)}</span>
                                   </div>
                                   <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
                                     <IdChip label="meter_event" value={run.receipt.meterEventId} />
@@ -818,6 +897,14 @@ export function DashboardView({
                 </tr>
               </thead>
               <tbody>
+                {meterEvents.length === 0 && (
+                  <tr>
+                    <td colSpan={6} style={{ textAlign: "center", padding: 28, color: "var(--text-muted)" }}>
+                      No Stripe meter events yet. Each verification run emits one{" "}
+                      <code>bp_chaos_transition</code> event, plus <code>bp_defect_caught</code> per new unique defect.
+                    </td>
+                  </tr>
+                )}
                 {meterEvents.map((ev) => (
                   <tr key={ev.id}>
                     <td>
@@ -830,7 +917,7 @@ export function DashboardView({
                     </td>
                     <td className="tabular">{ev.value}</td>
                     <td className="tabular" style={{ fontWeight: 600 }}>
-                      {formatCents(ev.costCents)}
+                      {money(ev.costCents)}
                     </td>
                     <td style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>{ev.note}</td>
                     <td style={{ fontSize: 12, color: "var(--text-muted)", whiteSpace: "nowrap" }}>

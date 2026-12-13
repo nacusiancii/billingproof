@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import { BookOpen, ExternalLink, FlaskConical, LayoutDashboard, Palette } from "lucide-react";
+import { BookOpen, ExternalLink, FlaskConical, LayoutDashboard } from "lucide-react";
 import { DEFAULT_SERVICE_URL, fetchHealth } from "./lib/api";
 import {
   applySimulatedRun,
   applySimulatedTopUp,
   createInitialDemoState,
   type DemoState,
+  type SimulatedRunInput,
 } from "./lib/demoStore";
-import type { HealthResponse, InvariantId, ViewRoute } from "./lib/types";
-import { Badge } from "./components/Primitives";
+import type { HealthResponse, ViewRoute } from "./lib/types";
+import { Badge, formatModeLabel, formatServiceHost } from "./components/Primitives";
 import { QuickStartView } from "./views/QuickStartView";
 import { DashboardView } from "./views/DashboardView";
 import { ChaosLabView } from "./views/ChaosLabView";
@@ -29,9 +30,8 @@ const NAV_ITEMS: Array<{
   icon: typeof BookOpen;
 }> = [
   { route: "quickstart", label: "Quick Start", keyHint: "1", icon: BookOpen },
-  { route: "dashboard", label: "Dashboard", keyHint: "2", icon: LayoutDashboard },
-  { route: "lab", label: "Chaos Lab", keyHint: "3", icon: FlaskConical },
-  { route: "design-system", label: "Design System", keyHint: "4", icon: Palette },
+  { route: "lab", label: "Chaos Lab", keyHint: "2", icon: FlaskConical },
+  { route: "dashboard", label: "Dashboard", keyHint: "3", icon: LayoutDashboard },
 ];
 
 export function App() {
@@ -57,7 +57,7 @@ export function App() {
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
-  // Keyboard shortcuts: 1-4 switch views when not typing in an input
+  // Keyboard shortcuts: 1-3 switch views when not typing in a form control
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -65,15 +65,15 @@ export function App() {
         target &&
         (target.tagName === "INPUT" ||
           target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
           target.isContentEditable)
       ) {
         return;
       }
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
       if (e.key === "1") navigate("quickstart");
-      else if (e.key === "2") navigate("dashboard");
-      else if (e.key === "3") navigate("lab");
-      else if (e.key === "4") navigate("design-system");
+      else if (e.key === "2") navigate("lab");
+      else if (e.key === "3") navigate("dashboard");
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -103,15 +103,7 @@ export function App() {
     setServiceUrl(cleaned);
   };
 
-  const handleRecordLabRun = (input: {
-    targetName: string;
-    transitions: number;
-    failingInvariantIds: InvariantId[];
-    score: number;
-    heldOutPassed: boolean;
-    summaryLine: string;
-    seed: number;
-  }) => {
+  const handleRecordLabRun = (input: SimulatedRunInput) => {
     const res = applySimulatedRun(demoStateRef.current, input);
     if (!res.ok) return res;
     demoStateRef.current = res.next;
@@ -119,6 +111,8 @@ export function App() {
     return {
       ok: true as const,
       costCents: res.run.receipt.costCents,
+      computeCostCents: res.run.receipt.computeCostCents,
+      meteredTransitions: res.run.receipt.transitionsMetered,
       newDefects: res.run.receipt.defectsMetered,
     };
   };
@@ -146,7 +140,7 @@ export function App() {
               </svg>
             </span>
             <span>BillingProof</span>
-            <span className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
+            <span className="mono hide-sm" style={{ fontSize: 11, color: "var(--text-muted)" }}>
               v0.1
             </span>
           </button>
@@ -167,24 +161,31 @@ export function App() {
           </nav>
 
           <div className="topbar-right">
-            {health ? (
-              <Badge tone="pass" dot>
-                API · {health.mode === "LIVE_STRIPE" ? "STRIPE_SANDBOX" : health.mode}
-              </Badge>
-            ) : healthOffline ? (
-              <Badge tone="warn" dot>
-                API Unreachable
-              </Badge>
-            ) : (
-              <Badge tone="neutral">Checking API…</Badge>
-            )}
+            <span className="api-pill" title={`BillingProof API: ${serviceUrl}`}>
+              {health ? (
+                <Badge tone={health.mode === "LOCAL_SIM" ? "warn" : "pass"} dot>
+                  <span className="truncate">
+                    {formatServiceHost(serviceUrl)} · {formatModeLabel(health.mode)}
+                  </span>
+                </Badge>
+              ) : healthOffline ? (
+                <Badge tone="warn" dot>
+                  <span className="truncate">{formatServiceHost(serviceUrl)} · unreachable</span>
+                </Badge>
+              ) : (
+                <Badge tone="neutral">
+                  <span className="truncate">{formatServiceHost(serviceUrl)} · checking…</span>
+                </Badge>
+              )}
+            </span>
             <a
               className="btn btn-sm btn-ghost"
               href="https://github.com/nacusiancii/billingproof"
               target="_blank"
               rel="noreferrer"
+              aria-label="BillingProof on GitHub"
             >
-              GitHub <ExternalLink size={12} />
+              <span className="hide-sm">GitHub</span> <ExternalLink size={12} />
             </a>
           </div>
         </div>
@@ -220,9 +221,18 @@ export function App() {
             <strong>BillingProof</strong> · Deterministic Stripe Billing Chaos Verifier (CLI · MCP · Service Layer)
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-            <span>
-              Press <span className="kbd">1</span>–<span className="kbd">4</span> to switch views
+            <span className="hide-sm">
+              Press <span className="kbd">1</span>–<span className="kbd">3</span> to switch views
             </span>
+            <a
+              href="#/design-system"
+              onClick={(e) => {
+                e.preventDefault();
+                navigate("design-system");
+              }}
+            >
+              Design System
+            </a>
             <a href="https://github.com/nacusiancii/billingproof/blob/main/SKILL.md" target="_blank" rel="noreferrer">
               SKILL.md
             </a>

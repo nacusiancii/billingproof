@@ -9,8 +9,98 @@ import {
 import type { InvariantId, ViewRoute } from "../lib/types";
 import { CodeBlock, CopyButton } from "../components/Primitives";
 
-const INSTALL_CMD =
-  "curl -fsSL https://github.com/nacusiancii/billingproof/releases/latest/download/install.sh | sh";
+const REPO = "https://github.com/nacusiancii/billingproof";
+const PROXY_PORT = 4299;
+
+const INSTALL_SNIPPETS = {
+  unix: `curl -fsSL ${REPO}/releases/latest/download/install.sh | sh`,
+  source: `git clone ${REPO}.git && cd billingproof && \\\n  make build && install -m 755 bin/billingproof ~/.local/bin/billingproof`,
+  windows: `# Download billingproof-windows-amd64.exe from Releases:\n# ${REPO}/releases/latest\n.\\billingproof-windows-amd64.exe version`,
+} as const;
+
+const PRIMITIVES = [
+  "Billing Meters",
+  "Credit Grants",
+  "Checkout",
+  "Webhooks",
+  "CLI + MCP",
+  "Any Stripe Currency",
+];
+
+const START_APP_CMD = `STRIPE_API_BASE=http://127.0.0.1:${PROXY_PORT} STRIPE_SECRET_KEY=sk_test_local npm run dev`;
+
+type Workflow = "agent" | "manual";
+
+function Segmented<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: T;
+  options: ReadonlyArray<readonly [T, string]>;
+  onChange: (v: T) => void;
+}) {
+  return (
+    <div className="segmented" role="group" aria-label={label}>
+      {options.map(([key, text]) => (
+        <button
+          key={key}
+          type="button"
+          aria-pressed={value === key}
+          className={`segmented-btn ${value === key ? "active" : ""}`}
+          onClick={() => onChange(key)}
+        >
+          {text}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function Step({
+  n,
+  title,
+  right,
+  children,
+}: {
+  n: number;
+  title: string;
+  right?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <section style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+      <div
+        style={{
+          display: "flex",
+          flexWrap: "wrap",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 10,
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <span className="step-num" style={{ width: 24, height: 24, fontSize: 12 }}>
+            {n}
+          </span>
+          <h2 className="card-title" style={{ fontSize: 15 }}>
+            {title}
+          </h2>
+        </div>
+        {right}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+const mutedNote: React.CSSProperties = {
+  margin: 0,
+  fontSize: 12.5,
+  color: "var(--text-muted)",
+};
 
 export function QuickStartView({
   serviceUrl,
@@ -19,25 +109,28 @@ export function QuickStartView({
   serviceUrl: string;
   onNavigate: (route: ViewRoute) => void;
 }) {
-  const [installTab, setInstallTab] = useState<"unix" | "source" | "windows">("unix");
+  const [installTab, setInstallTab] = useState<keyof typeof INSTALL_SNIPPETS>("unix");
+  const [workflow, setWorkflow] = useState<Workflow>("agent");
+  const [mcpTab, setMcpTab] = useState<"claude" | "json">("claude");
   const [runTab, setRunTab] = useState<"local" | "hosted">("local");
   const [driverTab, setDriverTab] = useState<"simple" | "tiered" | "subprocess">("simple");
   const [targetUrl, setTargetUrl] = useState("http://127.0.0.1:4200");
   const [selectedInv, setSelectedInv] = useState<InvariantId | null>(null);
 
-  const installSnippet =
-    installTab === "unix"
-      ? INSTALL_CMD
-      : installTab === "source"
-        ? "git clone https://github.com/nacusiancii/billingproof.git && cd billingproof && make build"
-        : ".\\billingproof-windows-amd64.exe version";
+  const installSnippet = INSTALL_SNIPPETS[installTab];
 
-  const runSnippet =
-    runTab === "local"
-      ? `STRIPE_API_BASE=http://127.0.0.1:4299 STRIPE_SECRET_KEY=sk_test_local npm run dev\nbillingproof verify --local --driver billingproof.driver.json --target-url ${targetUrl} --proxy-port 4299`
-      : `export BILLINGPROOF_SERVICE_URL="${serviceUrl}"\nexport BILLINGPROOF_API_KEY="bp_key_..."\nbillingproof verify --driver billingproof.driver.json --target-url ${targetUrl} --proxy-port 4299`;
+  const mcpSnippet =
+    mcpTab === "claude"
+      ? `claude mcp add billingproof -- billingproof mcp --proxy-port ${PROXY_PORT}`
+      : `{\n  "mcpServers": {\n    "billingproof": {\n      "command": "billingproof",\n      "args": ["mcp", "--proxy-port", "${PROXY_PORT}"]\n    }\n  }\n}`;
 
-  const mcpSnippet = `{\n  "mcpServers": {\n    "billingproof": { "command": "billingproof", "args": ["mcp"] }\n  }\n}`;
+  const agentPrompt = [
+    `Verify my Stripe billing at ${targetUrl} with the BillingProof MCP tools.`,
+    `1. Call billingproof_budget_status first.`,
+    `2. Create billingproof.driver.json if it is missing.`,
+    `3. Run billingproof_verify. Fix each failing invariant, then re-check just that one with \`only\`.`,
+    `4. Stop only at 100/100 with heldOutPassed: true.`,
+  ].join("\n");
 
   const driverSnippet =
     driverTab === "simple"
@@ -46,12 +139,40 @@ export function QuickStartView({
         ? LAUNCHCARD_DRIVER_JSON.replace("http://127.0.0.1:4500", targetUrl)
         : SUBPROCESS_PROTOCOL_EXAMPLE.replace("http://127.0.0.1:3000", targetUrl);
 
+  const verifyFlags = `  --driver billingproof.driver.json \\\n  --target-url ${targetUrl} \\\n  --proxy-port ${PROXY_PORT}`;
+
+  const runSnippet =
+    runTab === "local"
+      ? [
+          `billingproof verify --local \\\n${verifyFlags}`,
+          ``,
+          `# Fast-check one invariant after a fix`,
+          `billingproof verify --local --only INV-IDEM \\\n${verifyFlags}`,
+          ``,
+          `# Replay a real incident and shrink it with ddmin`,
+          `billingproof replay --events incident.json \\\n  --condition double_credit \\\n  --driver billingproof.driver.json \\\n  --target-url ${targetUrl}`,
+        ].join("\n")
+      : [
+          `export BILLINGPROOF_SERVICE_URL=${serviceUrl}`,
+          ``,
+          `# Mint a bp_key_ with a $5.00 Stripe Credit Grant`,
+          `billingproof init --name "My App"`,
+          ``,
+          `# Credits, circuit breaker, meter IDs`,
+          `billingproof budget`,
+          ``,
+          `billingproof verify \\\n${verifyFlags}`,
+          ``,
+          `# Stripe Checkout: +$10.00 credit, +100 transitions`,
+          `billingproof topup`,
+        ].join("\n");
+
   const activeInv = INVARIANTS.find((i) => i.id === selectedInv) ?? null;
 
   return (
     <div
       style={{
-        maxWidth: 760,
+        maxWidth: 840,
         margin: "0 auto",
         display: "flex",
         flexDirection: "column",
@@ -59,36 +180,26 @@ export function QuickStartView({
         paddingTop: 12,
       }}
     >
-      {/* Codex / Claude Code style centered Hero + Install Box */}
+      {/* Centered hero + install box */}
       <section style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-        <div style={{ textAlign: "center" }}>
-          <h1
-            style={{
-              margin: 0,
-              fontSize: 36,
-              fontWeight: 700,
-              letterSpacing: "-0.035em",
-              lineHeight: 1.12,
-              color: "var(--text-primary)",
-            }}
-          >
-            Prove your Stripe billing.
-          </h1>
-          <p
-            style={{
-              margin: "10px auto 0",
-              fontSize: 15,
-              color: "var(--text-secondary)",
-            }}
-          >
-            Deterministic Stripe chaos verifier. One binary — CLI + MCP.
+        <div style={{ textAlign: "center", display: "flex", flexDirection: "column", gap: 10 }}>
+          <h1 className="hero-title">Prove your Stripe billing.</h1>
+          <p style={{ margin: 0, fontSize: 15, color: "var(--text-secondary)" }}>
+            Catches webhook replays, zombie subs, and overage races against your local dev server — zero live
+            Stripe charges.
           </p>
+          <div className="chip-strip" aria-label="Supported Stripe primitives">
+            {PRIMITIVES.map((p) => (
+              <span key={p} className="chip">
+                {p}
+              </span>
+            ))}
+          </div>
         </div>
 
-        {/* Hero Install Terminal Card */}
         <div className="code-block" style={{ boxShadow: "var(--shadow-sm)" }}>
           <div className="code-block-header" style={{ padding: "8px 12px" }}>
-            <div style={{ display: "inline-flex", gap: 4 }} role="group" aria-label="Install method">
+            <div style={{ display: "inline-flex", flexWrap: "wrap", gap: 4 }} role="group" aria-label="Install method">
               {(
                 [
                   ["unix", "macOS / Linux"],
@@ -116,12 +227,25 @@ export function QuickStartView({
                 </button>
               ))}
             </div>
-            <CopyButton text={installSnippet} label="Copy" />
+            <CopyButton text={installSnippet} label="Copy" ariaLabel="Copy install command" />
           </div>
-          <pre style={{ padding: "18px 18px", fontSize: 13 }}>
+          <pre className="wrap-sm" style={{ padding: "18px 18px", fontSize: "12.5px" }}>
             <code>
-              <span style={{ color: "var(--text-code-muted)", userSelect: "none" }}>$ </span>
-              {installSnippet}
+              {installSnippet.split("\n").map((line, i) => (
+                <span key={i}>
+                  {i > 0 && "\n"}
+                  {line.startsWith("#") ? (
+                    <span style={{ color: "var(--text-code-muted)" }}>{line}</span>
+                  ) : (
+                    <>
+                      {!line.startsWith(" ") && (
+                        <span style={{ color: "var(--text-code-muted)", userSelect: "none" }}>$ </span>
+                      )}
+                      {line}
+                    </>
+                  )}
+                </span>
+              ))}
             </code>
           </pre>
         </div>
@@ -139,71 +263,136 @@ export function QuickStartView({
         </div>
       </section>
 
-      {/* Step 1: Verify */}
-      <section style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-        <div
-          style={{
-            display: "flex",
-            flexWrap: "wrap",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 10,
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <span className="step-num" style={{ width: 24, height: 24, fontSize: 12 }}>
-              1
-            </span>
-            <h2 className="card-title" style={{ fontSize: 15 }}>
-              Verify
-            </h2>
-          </div>
+      {/* Workflow toolbar */}
+      <div
+        style={{
+          display: "flex",
+          flexWrap: "wrap",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 10,
+          paddingTop: 16,
+          borderTop: "1px solid var(--border-hairline)",
+        }}
+      >
+        <Segmented
+          label="Workflow"
+          value={workflow}
+          onChange={setWorkflow}
+          options={[
+            ["agent", "AI Agent (MCP)"],
+            ["manual", "Manual CLI"],
+          ]}
+        />
+        <label style={{ display: "inline-flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+          <span style={{ fontSize: 12.5, fontWeight: 500, color: "var(--text-secondary)", whiteSpace: "nowrap" }}>
+            Target URL
+          </span>
+          <input
+            className="input"
+            style={{ width: 210, maxWidth: "100%", height: 30, fontSize: 12 }}
+            value={targetUrl}
+            onChange={(e) => setTargetUrl(e.target.value)}
+            spellCheck={false}
+          />
+        </label>
+      </div>
 
-          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
-            <input
-              aria-label="Target URL"
-              className="input"
-              style={{ width: 210, height: 30, fontSize: 12 }}
-              value={targetUrl}
-              onChange={(e) => setTargetUrl(e.target.value)}
+      {workflow === "agent" ? (
+        <>
+          <Step
+            n={1}
+            title="Add MCP"
+            right={
+              <Segmented
+                label="MCP client"
+                value={mcpTab}
+                onChange={setMcpTab}
+                options={[
+                  ["claude", "Claude Code"],
+                  ["json", "mcp.json"],
+                ]}
+              />
+            }
+          >
+            <CodeBlock code={mcpSnippet} label={mcpTab === "claude" ? "bash" : "mcp.json"} wrap="narrow" />
+          </Step>
+
+          <Step n={2} title="Start app with local mock proxy">
+            <CodeBlock code={START_APP_CMD} label="bash" wrap="narrow" />
+            <p style={mutedNote}>
+              Point your Stripe SDK <code>host</code>/<code>port</code> at <code>STRIPE_API_BASE</code> so every
+              Stripe call hits the local proxy.
+            </p>
+          </Step>
+
+          <Step n={3} title="Ask your agent to verify">
+            <CodeBlock code={agentPrompt} label="prompt" wrap />
+            <p style={mutedNote}>
+              Agent playbook:{" "}
+              <a href={`${REPO}/blob/main/SKILL.md`} target="_blank" rel="noreferrer">
+                SKILL.md
+              </a>
+            </p>
+          </Step>
+        </>
+      ) : (
+        <>
+          <Step
+            n={1}
+            title="Create driver"
+            right={
+              <Segmented
+                label="Driver format"
+                value={driverTab}
+                onChange={setDriverTab}
+                options={[
+                  ["simple", "JSON"],
+                  ["tiered", "Tiered"],
+                  ["subprocess", "--driver-cmd"],
+                ]}
+              />
+            }
+          >
+            <CodeBlock
+              code={driverSnippet}
+              label={driverTab === "subprocess" ? "stdin / stdout" : "billingproof.driver.json"}
+              wrap={driverTab === "subprocess"}
             />
-            <div className="segmented" role="group" aria-label="Run mode">
-              {(
-                [
+          </Step>
+
+          <Step n={2} title="Start app with local mock proxy">
+            <CodeBlock code={START_APP_CMD} label="terminal 1" wrap="narrow" />
+          </Step>
+
+          <Step
+            n={3}
+            title="Verify & replay"
+            right={
+              <Segmented
+                label="Run mode"
+                value={runTab}
+                onChange={setRunTab}
+                options={[
                   ["local", "--local"],
                   ["hosted", "Hosted"],
-                ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  aria-pressed={runTab === key}
-                  className={`segmented-btn ${runTab === key ? "active" : ""}`}
-                  onClick={() => setRunTab(key)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-        <CodeBlock code={runSnippet} label="bash" />
-      </section>
+                ]}
+              />
+            }
+          >
+            <CodeBlock code={runSnippet} label="terminal 2" wrap="narrow" />
+            {runTab === "hosted" && (
+              <p style={mutedNote}>
+                If the hosted dev instance gates sign-up with <code>X-Provision-Token</code>, mint a key in
+                Dashboard → Connect → <em>Dev provision token</em>, then{" "}
+                <code>export BILLINGPROOF_API_KEY=bp_key_...</code>.
+              </p>
+            )}
+          </Step>
+        </>
+      )}
 
-      {/* Step 2: MCP */}
-      <section style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <span className="step-num" style={{ width: 24, height: 24, fontSize: 12 }}>
-            2
-          </span>
-          <h2 className="card-title" style={{ fontSize: 15 }}>
-            Add MCP
-          </h2>
-        </div>
-        <CodeBlock code={mcpSnippet} label="mcp.json" />
-      </section>
-
-      {/* Step 3: Driver */}
+      {/* Invariant pills */}
       <section style={{ display: "flex", flexDirection: "column", gap: 10 }}>
         <div
           style={{
@@ -211,50 +400,7 @@ export function QuickStartView({
             flexWrap: "wrap",
             alignItems: "center",
             justifyContent: "space-between",
-            gap: 10,
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <span className="step-num" style={{ width: 24, height: 24, fontSize: 12 }}>
-              3
-            </span>
-            <h2 className="card-title" style={{ fontSize: 15 }}>
-              Driver
-            </h2>
-          </div>
-          <div className="segmented" role="group" aria-label="Driver format">
-            {(
-              [
-                ["simple", "JSON"],
-                ["tiered", "Tiered"],
-                ["subprocess", "--driver-cmd"],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                aria-pressed={driverTab === key}
-                className={`segmented-btn ${driverTab === key ? "active" : ""}`}
-                onClick={() => setDriverTab(key)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-        <CodeBlock
-          code={driverSnippet}
-          label={driverTab === "subprocess" ? "stdin / stdout" : "billingproof.driver.json"}
-        />
-      </section>
-
-      {/* Compact Invariant Pills */}
-      <section style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
+            gap: 8,
           }}
         >
           <h2 className="card-title" style={{ fontSize: 15 }}>
@@ -273,6 +419,7 @@ export function QuickStartView({
                 key={inv.id}
                 type="button"
                 className="btn btn-sm"
+                aria-pressed={active}
                 onClick={() => setSelectedInv(active ? null : inv.id)}
                 style={
                   active
@@ -294,7 +441,10 @@ export function QuickStartView({
         </div>
 
         {activeInv && (
-          <CodeBlock code={activeInv.fixedSnippet} label={`${activeInv.id} · ${activeInv.title}`} />
+          <>
+            <p style={{ margin: 0, fontSize: 13, color: "var(--text-secondary)" }}>{activeInv.property}</p>
+            <CodeBlock code={activeInv.fixedSnippet} label={`${activeInv.id} · canonical fix`} />
+          </>
         )}
       </section>
     </div>

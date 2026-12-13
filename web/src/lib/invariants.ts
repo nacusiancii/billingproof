@@ -16,8 +16,28 @@ export const INVARIANTS: InvariantSpec[] = [
       "POST /webhooks/stripe (tampered Stripe-Signature) -> HTTP 200 (expected 400/401/403)",
       "GET /api/account -> includedCredits: 1000 (expected 0)",
     ],
-    buggySnippet: `app.post("/webhooks/stripe", express.json(), (req, res) => {\n  const event = req.body; // trusts unverified JSON\n  handleEvent(event);\n  res.json({ received: true });\n});`,
-    fixedSnippet: `app.post("/webhooks/stripe", express.raw({ type: "application/json" }), (req, res) => {\n  try {\n    const event = stripe.webhooks.constructEvent(req.body, req.headers["stripe-signature"], secret);\n    handleEvent(event);\n    res.json({ received: true });\n  } catch {\n    res.status(400).send("Invalid signature");\n  }\n});`,
+    buggySnippet: `app.post("/webhooks/stripe", express.json(), (req, res) => {
+  const event = req.body; // trusts unverified JSON
+  handleEvent(event);
+  res.json({ received: true });
+});`,
+    fixedSnippet: `app.post(
+  "/webhooks/stripe",
+  express.raw({ type: "application/json" }),
+  (req, res) => {
+    try {
+      const event = stripe.webhooks.constructEvent(
+        req.body,
+        req.headers["stripe-signature"],
+        secret
+      );
+      handleEvent(event);
+      res.json({ received: true });
+    } catch {
+      res.status(400).send("Invalid signature");
+    }
+  }
+);`,
   },
   {
     id: "INV-IDEM",
@@ -34,8 +54,16 @@ export const INVARIANTS: InvariantSpec[] = [
       "POST /webhooks/stripe invoice.paid (evt_bp_9f2a, inv_01) -> includedCredits: 1000",
       "POST /webhooks/stripe invoice.paid (evt_bp_9f2a, inv_01) -> includedCredits: 2000 (expected 1000)",
     ],
-    buggySnippet: `if (event.type === "invoice.paid") {\n  account.includedCredits += 1000; // double-grants on Stripe retry\n}`,
-    fixedSnippet: `if (event.type === "invoice.paid") {\n  if (await db.hasProcessedEvent(event.id)) return res.sendStatus(200);\n  await db.markProcessedAndGrant(event.id, account.id, 1000);\n}`,
+    buggySnippet: `if (event.type === "invoice.paid") {
+  // double-grants on Stripe retry
+  account.includedCredits += 1000;
+}`,
+    fixedSnippet: `if (event.type === "invoice.paid") {
+  if (await db.hasProcessedEvent(event.id)) {
+    return res.sendStatus(200);
+  }
+  await db.markProcessedAndGrant(event.id, account.id, 1000);
+}`,
   },
   {
     id: "INV-MONO",
@@ -52,8 +80,18 @@ export const INVARIANTS: InvariantSpec[] = [
       "POST /webhooks/stripe customer.subscription.deleted (sub_bp_41) -> status: canceled",
       "POST /webhooks/stripe invoice.paid (delayed, sub_bp_41) -> status: active (expected canceled)",
     ],
-    buggySnippet: `if (event.type === "invoice.paid") {\n  account.status = "active"; // resurrects canceled subscription\n}`,
-    fixedSnippet: `if (event.type === "invoice.paid") {\n  const sub = await stripe.subscriptions.retrieve(invoice.subscription);\n  if (sub.status === "canceled" || account.status === "canceled") return;\n  account.status = "active";\n}`,
+    buggySnippet: `if (event.type === "invoice.paid") {
+  // resurrects canceled subscription
+  account.status = "active";
+}`,
+    fixedSnippet: `if (event.type === "invoice.paid") {
+  const sub = await stripe.subscriptions.retrieve(
+    invoice.subscription
+  );
+  if (sub.status === "canceled") return;
+  if (account.status === "canceled") return;
+  account.status = "active";
+}`,
   },
   {
     id: "INV-REVOKE",
@@ -70,8 +108,19 @@ export const INVARIANTS: InvariantSpec[] = [
       "POST /webhooks/stripe customer.subscription.deleted -> status: canceled, includedCredits: 950",
       "POST /api/generate (units: 10) -> HTTP 200 allowed:true (expected 402/403)",
     ],
-    buggySnippet: `if (event.type === "customer.subscription.deleted") {\n  account.status = "canceled"; // leftover credits still spendable\n}`,
-    fixedSnippet: `if (event.type === "customer.subscription.deleted") {\n  account.status = "canceled";\n  account.includedCredits = 0;\n}\n// In usage route: if (account.status !== "active") return res.status(402).json({ allowed: false });`,
+    buggySnippet: `if (event.type === "customer.subscription.deleted") {
+  // leftover credits still spendable
+  account.status = "canceled";
+}`,
+    fixedSnippet: `if (event.type === "customer.subscription.deleted") {
+  account.status = "canceled";
+  account.includedCredits = 0;
+}
+
+// In the usage route:
+if (account.status !== "active") {
+  return res.status(402).json({ allowed: false });
+}`,
   },
   {
     id: "INV-OVERAGE",
@@ -88,8 +137,23 @@ export const INVARIANTS: InvariantSpec[] = [
       "POST /api/billing/on-demand { enabled: false } (remaining: 1 unit)",
       "5x concurrent POST /api/generate (units: 1) -> 3 succeeded (expected 1 ok, 4 rejected)",
     ],
-    buggySnippet: `if (account.includedCredits < units && !account.onDemandOptIn) return res.status(402).end();\nawait runGeneration(); // async gap allows parallel overspend\naccount.includedCredits -= units;`,
-    fixedSnippet: `// Reserve synchronously before any await (or inside SELECT ... FOR UPDATE)\nconst charge = reserveCreditsAtomically(account, units);\nif (!charge.allowed) return res.status(402).json({ allowed: false });\nif (charge.overage > 0) await stripe.billing.meterEvents.create({ ... });`,
+    buggySnippet: `if (
+  account.includedCredits < units &&
+  !account.onDemandOptIn
+) {
+  return res.status(402).end();
+}
+await runGeneration(); // async gap allows parallel overspend
+account.includedCredits -= units;`,
+    fixedSnippet: `// Reserve synchronously before any await
+// (or inside SELECT ... FOR UPDATE)
+const charge = reserveCreditsAtomically(account, units);
+if (!charge.allowed) {
+  return res.status(402).json({ allowed: false });
+}
+if (charge.overage > 0) {
+  await stripe.billing.meterEvents.create({ ... });
+}`,
   },
   {
     id: "INV-COMMUTE",
@@ -106,8 +170,19 @@ export const INVARIANTS: InvariantSpec[] = [
       "POST /webhooks/stripe invoice.paid -> includedCredits: 1000",
       "POST /webhooks/stripe checkout.session.completed -> includedCredits reset to 0 (expected 1000)",
     ],
-    buggySnippet: `if (event.type === "checkout.session.completed") {\n  accounts.set(custId, { status: "active", includedCredits: 0 }); // clobbers early invoice.paid\n}`,
-    fixedSnippet: `if (event.type === "checkout.session.completed") {\n  const acct = upsertAccount(custId);\n  acct.status = "active";\n  acct.plan = "pro"; // preserve credits already granted by invoice.paid\n}`,
+    buggySnippet: `if (event.type === "checkout.session.completed") {
+  // clobbers credits from an early invoice.paid
+  accounts.set(custId, {
+    status: "active",
+    includedCredits: 0,
+  });
+}`,
+    fixedSnippet: `if (event.type === "checkout.session.completed") {
+  const acct = upsertAccount(custId);
+  acct.status = "active";
+  // preserve credits already granted by invoice.paid
+  acct.plan = "pro";
+}`,
   },
 ];
 
@@ -189,7 +264,10 @@ export const LAUNCHCARD_DRIVER_JSON = `{
 }`;
 
 export const SUBPROCESS_PROTOCOL_EXAMPLE = `# Run with any language/framework using stdin/stdout JSON lines:
-billingproof verify --driver-cmd "node ./scripts/bp-driver.mjs" --target-url http://127.0.0.1:3000
+billingproof verify --local \\
+  --driver-cmd "node ./scripts/bp-driver.mjs" \\
+  --target-url http://127.0.0.1:3000 \\
+  --webhook-secret whsec_local
 
 # Protocol (1 JSON line in -> 1 JSON line out):
 {"action":"readBillingState","customerId":"cus_bp_..."}
