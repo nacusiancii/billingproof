@@ -46,13 +46,12 @@ function readHashRoute(): ViewRoute {
 const NAV_ITEMS: Array<{
   route: ViewRoute;
   label: string;
-  keyHint: string;
   icon: typeof BookOpen;
 }> = [
-  { route: "how", label: "How it works", keyHint: "1", icon: Play },
-  { route: "quickstart", label: "Docs", keyHint: "2", icon: BookOpen },
-  { route: "lab", label: "Chaos Lab", keyHint: "3", icon: FlaskConical },
-  { route: "dashboard", label: "Dashboard", keyHint: "4", icon: LayoutDashboard },
+  { route: "how", label: "How it works", icon: Play },
+  { route: "quickstart", label: "Docs", icon: BookOpen },
+  { route: "lab", label: "Chaos Lab", icon: FlaskConical },
+  { route: "dashboard", label: "Dashboard", icon: LayoutDashboard },
 ];
 
 export function App() {
@@ -90,29 +89,6 @@ export function App() {
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
-  // Keyboard shortcuts: 1-3 switch views when not typing in a form control
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT" ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-      if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-      if (readHashRoute() === "how" || readHashRoute() === "try") return;
-      if (e.key === "1") navigate("how");
-      else if (e.key === "2") navigate("quickstart");
-      else if (e.key === "3") navigate("lab");
-      else if (e.key === "4") navigate("dashboard");
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
 
   useEffect(() => {
     if (immersive) return;
@@ -176,13 +152,10 @@ export function App() {
               </svg>
             </span>
             <span>BillingProof</span>
-            <span className="mono hide-sm" style={{ fontSize: 11, color: "var(--text-muted)" }}>
-              v0.1
-            </span>
           </button>
 
           <nav className="nav-tabs" aria-label="Primary">
-            {NAV_ITEMS.map(({ route: itemRoute, label, keyHint, icon: Icon }) => (
+            {NAV_ITEMS.map(({ route: itemRoute, label, icon: Icon }) => (
               <button
                 key={itemRoute}
                 type="button"
@@ -191,7 +164,6 @@ export function App() {
               >
                 <Icon size={14} />
                 <span>{label}</span>
-                <span className="kbd">{keyHint}</span>
               </button>
             ))}
           </nav>
@@ -267,9 +239,6 @@ export function App() {
             <strong>BillingProof</strong> · Verification as a Service — Verify your payment integrations before incidents hit production
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-            <span className="hide-sm">
-              Press <span className="kbd">1</span>–<span className="kbd">4</span> to switch views
-            </span>
             <a
               href="#/design-system"
               onClick={(e) => {

@@ -3,7 +3,9 @@ import { ArrowRight, LayoutDashboard, Play, ShieldCheck, Mountain, Receipt, Plug
 import { HillClimb } from "../components/HillClimb";
 import { CopyButton } from "../components/Primitives";
 import type { ViewRoute } from "../lib/types";
-import type { Session } from "../lib/session";
+import { INSTALL_URL, type Session } from "../lib/session";
+
+const MCP_ADD = "claude mcp add billingproof -- billingproof mcp --proxy-port 4299";
 
 /** Adds .is-in to every [data-reveal] child once it scrolls into view. */
 function useReveal() {
@@ -203,11 +205,17 @@ export function LandingView({ session, onNavigate }: { session: Session; onNavig
       <section className="agents" data-reveal aria-label="For agents">
         <div>
           <span className="eyebrow eyebrow-quiet">CLI + MCP</span>
-          <h2>Add the MCP server.</h2>
+          <h2>Install, then add the MCP server.</h2>
         </div>
-        <div className="agent-cmd">
-          <code className="mono">claude mcp add billingproof -- billingproof mcp --proxy-port 4299</code>
-          <CopyButton text="claude mcp add billingproof -- billingproof mcp --proxy-port 4299" />
+        <div className="agent-cmds">
+          <div className="agent-cmd">
+            <code className="mono">curl -fsSL {INSTALL_URL} | sh</code>
+            <CopyButton text={`curl -fsSL ${INSTALL_URL} | sh`} />
+          </div>
+          <div className="agent-cmd">
+            <code className="mono">{MCP_ADD}</code>
+            <CopyButton text={MCP_ADD} />
+          </div>
         </div>
       </section>
 
