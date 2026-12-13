@@ -74,6 +74,7 @@ export function DashboardView({
   const [expandedRunId, setExpandedRunId] = useState<string | null>(null);
   const [filterMode, setFilterMode] = useState<"all" | "failing" | "passing">("all");
   const [activeLedgerTab, setActiveLedgerTab] = useState<"runs" | "meters">("runs");
+  const [connectNonce, setConnectNonce] = useState(0);
   const requestSeqRef = useRef(0);
 
   const loadLiveData = useCallback(async (url: string, key: string) => {
@@ -101,7 +102,7 @@ export function DashboardView({
     if (mode === "live" && apiKey) {
       void loadLiveData(serviceUrl, apiKey);
     }
-  }, [mode, apiKey, serviceUrl, loadLiveData]);
+  }, [mode, apiKey, serviceUrl, connectNonce, loadLiveData]);
 
   const budget: BudgetView | null = mode === "live" ? liveBudget : demoState.budget;
   const runs: StoredRun[] = mode === "live" ? liveRuns : demoState.runs;
@@ -129,6 +130,7 @@ export function DashboardView({
     sessionStorage.setItem("bp_api_key", cleanedKey);
     setApiKey(cleanedKey);
     setMode("live");
+    setConnectNonce((n) => n + 1);
     setShowConnect(false);
     setNotice("Connecting to live BillingProof service…");
   };
