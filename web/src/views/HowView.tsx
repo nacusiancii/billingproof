@@ -24,7 +24,7 @@ const CHAOS = [
   ["invoice.paid", "evt_9f2a", "dup"],
   ["subscription.deleted", "sub_41", "ok"],
   ["invoice.paid", "late", "late"],
-  ["webhook", "bad signature", "bad"],
+  ["webhook", "forged sig", "bad"],
   ["meter_event", "x2 overage", "ok"],
 ] as const;
 
@@ -68,8 +68,8 @@ function ScoreScene() {
 
 function BillScene() {
   const rows: Array<[string, string, string]> = [
-    ["Defects caught", "2 × $0.50", "$1.00"],
-    ["Transitions", "140 × $0.01", "$1.40"],
+    ["Unique defects", "2 × $0.50", "$1.00"],
+    ["Chaos transitions", "140 × $0.01", "$1.40"],
     ["Starter credit", "", "−$2.40"],
   ];
   return (
@@ -85,7 +85,7 @@ function BillScene() {
         <span>You pay</span>
         <span>$0.00</span>
       </div>
-      <p className="c-dim">Covered by the $5 starter credit.</p>
+      <p className="c-dim">$2.60 left of your $5 starter credit.</p>
     </div>
   );
 }
@@ -99,23 +99,23 @@ function ProviderScene() {
       </div>
       <div className="how-prov-card">
         <b>Paddle</b>
-        <span className="pill">Next</span>
+        <span className="pill">Planned</span>
       </div>
       <div className="how-prov-card">
         <b>HubSpot</b>
-        <span className="pill">Next</span>
+        <span className="pill">Planned</span>
       </div>
     </div>
   );
 }
 
 const SCENES: Array<{ k: string; title: string; sub: string; view: () => JSX.Element }> = [
-  { k: "code", title: "Your agent writes billing code.", sub: "It looks right. It isn't.", view: CodeScene },
-  { k: "chaos", title: "We attack it.", sub: "Duplicates, late events, forged signatures. Deterministic seeds.", view: ChaosScene },
-  { k: "score", title: "It gets a score.", sub: "Every failure shrunk to the smallest trace that breaks it.", view: ScoreScene },
-  { k: "climb", title: "The agent climbs.", sub: "Fix, rerun, repeat. 100 only counts on a held-out seed.", view: () => <HillClimb duration={4600} compact /> },
-  { k: "bill", title: "You pay for outcomes.", sub: "Bugs caught and work done. $5 free to start.", view: BillScene },
-  { k: "prov", title: "Stripe today.", sub: "Paddle and HubSpot next.", view: ProviderScene },
+  { k: "code", title: "Your agent writes billing code.", sub: "Clean code. Retried webhooks still double-grant credits.", view: CodeScene },
+  { k: "chaos", title: "We attack it.", sub: "Duplicate webhooks, late events, forged signatures, overage. 6 invariants.", view: ChaosScene },
+  { k: "score", title: "One score, 0 to 100.", sub: "Each failure shrinks to its minimal repro trace.", view: ScoreScene },
+  { k: "climb", title: "Your agent climbs to 100.", sub: "Fix, rerun via MCP. 100 only counts if a held-out random seed passes.", view: () => <HillClimb duration={4600} compact /> },
+  { k: "bill", title: "Outcome-based billing.", sub: "$0.50 per unique defect. $0.01 per chaos transition. $5 free.", view: BillScene },
+  { k: "prov", title: "Stripe live today.", sub: "Paddle and HubSpot next.", view: ProviderScene },
 ];
 
 export function HowView({ onNavigate }: { onNavigate: (r: ViewRoute) => void }) {
