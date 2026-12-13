@@ -124,7 +124,7 @@ export function LandingView({ session, onNavigate }: { session: Session; onNavig
             a hill to climb.
           </h1>
           <p className="lp-hero-sub" style={{ animationDelay: "120ms" }}>
-            Attack your Stripe billing against 10&nbsp;invariants. Score&nbsp;0–100.
+            Attack your payment integrations against 10&nbsp;invariants. Score&nbsp;0–100.
             <br />
             $0.50 per unique bug. $0.01 per transition. $5&nbsp;free.
           </p>
