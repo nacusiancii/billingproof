@@ -129,6 +129,7 @@ type StripeMeterReceipt struct {
 }
 
 type VerificationRun struct {
+	Version             string               `json:"version"`
 	RunID               string               `json:"runId"`
 	Timestamp           string               `json:"timestamp"`
 	TargetName          string               `json:"targetName"`

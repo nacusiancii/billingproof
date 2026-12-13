@@ -29,10 +29,20 @@ make build
 ./bin/billingproof version
 ```
 
-Or install a published release:
+On Linux or macOS (x64 or ARM64), install the latest published release into `~/.local/bin`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nacusiancii/billingproof/main/install.sh | sh
+curl -fsSL https://github.com/nacusiancii/billingproof/releases/latest/download/install.sh | sh
+```
+
+For Windows x64, download the `.exe` from [Releases](https://github.com/nacusiancii/billingproof/releases).
+Each release includes the matching `SKILL.md` and `SHA256SUMS`. The installer only installs the CLI and MCP binary.
+
+To install a specific release or roll back, use its tag for both the script and the binary.
+
+```bash
+tag=v0.1.0
+curl -fsSL "https://github.com/nacusiancii/billingproof/releases/download/$tag/install.sh" | BILLINGPROOF_VERSION="$tag" sh
 ```
 
 ### 2. Run Verification
@@ -51,6 +61,8 @@ billingproof verify --driver examples/launchcard.driver.json --target-url http:/
 billingproof budget
 billingproof topup
 ```
+
+CLI and MCP verification reports include the verifier version and seed. Keep both when comparing scores.
 
 Incident trace shrinking (`ddmin`):
 
@@ -175,5 +187,16 @@ CI provides Postgres automatically.
 
 ```bash
 make test              # Go unit tests (-race) + TypeScript Service Layer tests
-make release-binaries  # Cross-compile linux/amd64, darwin/arm64, darwin/amd64, windows/amd64 + SHA256SUMS
+make release-binaries  # Build all five binaries, installer, skill and checksums in dist/
 ```
+
+## Releasing BillingProof
+
+After Go and service checks pass on `main`, download the `billingproof-dev-<commit>` artifact from the CI run.
+Extract it, verify `SHA256SUMS`, and mark the binary executable on Linux or macOS.
+
+1. In **Actions → Release → Run workflow**, select `main` and a patch, minor or major bump. The first release is always `v0.1.0`. Later bumps use the highest stable `vX.Y.Z` tag.
+2. Wait for a green run. CI tests the selected commit, checks the hashes, installs the Linux x64 build and verifies the CLI and MCP versions. The workflow attaches those same files to a draft with generated notes.
+3. Review the notes, commit and eight assets under **Releases**. Click **Publish release** when ready. The public installer check runs against the published tag.
+
+Resolve any pending draft before preparing another one. If an upload fails, discard the incomplete draft before retrying. Pushing a tag alone does not publish a release. Service deployment is separate.

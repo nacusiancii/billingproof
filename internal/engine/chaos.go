@@ -1075,6 +1075,7 @@ func RunChaosVerification(ctx context.Context, opts ChaosRunOptions) (*ChaosRunO
 }
 
 type VerifyOptions struct {
+	Version     string
 	Driver      driver.Driver
 	Proxy       proxy.Backend
 	Seed        uint32
@@ -1154,6 +1155,7 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerificationRun, error) {
 	}
 
 	return &VerificationRun{
+		Version:             opts.Version,
 		RunID:               runID,
 		Timestamp:           time.Now().UTC().Format(time.RFC3339),
 		TargetName:          targetName,
@@ -1316,6 +1318,7 @@ func BuildCompactPayload(run *VerificationRun) map[string]any {
 
 	return map[string]any{
 		"run_id":          run.RunID,
+		"version":         run.Version,
 		"target":          run.TargetName,
 		"seed":            run.Seed,
 		"score":           run.Score,

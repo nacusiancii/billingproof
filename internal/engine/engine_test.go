@@ -430,9 +430,13 @@ func TestCleanTieredAppScores100WithHeldOutSeed(t *testing.T) {
 	})
 	defer srv.Close()
 
-	run, err := Verify(context.Background(), VerifyOptions{Driver: drv, Proxy: p, Seed: 99991})
+	run, err := Verify(context.Background(), VerifyOptions{Driver: drv, Proxy: p, Seed: 99991, Version: "v0.1.0"})
 	if err != nil {
 		t.Fatalf("Verify clean app: %v", err)
+	}
+	payload := BuildCompactPayload(run)
+	if run.Version != "v0.1.0" || payload["version"] != run.Version || payload["seed"] != uint32(99991) {
+		t.Fatalf("missing verifier version or seed: %v", payload)
 	}
 	if run.Score != 100 {
 		for _, inv := range run.Invariants {

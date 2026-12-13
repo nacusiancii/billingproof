@@ -27,7 +27,9 @@ case "$ARCH" in
 esac
 
 ASSET="billingproof-${OS}-${ARCH}"
-if [ "$VERSION" = "latest" ]; then
+if [ -n "${BILLINGPROOF_DOWNLOAD_BASE:-}" ]; then
+  BASE_URL="$BILLINGPROOF_DOWNLOAD_BASE"
+elif [ "$VERSION" = "latest" ]; then
   BASE_URL="https://github.com/${REPO}/releases/latest/download"
 else
   BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
