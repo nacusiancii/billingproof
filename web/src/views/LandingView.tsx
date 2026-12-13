@@ -39,13 +39,16 @@ function useReveal() {
 
 /** Card that tracks the pointer for a soft spotlight. */
 function Spot({ className = "", children, delay = 0 }: { className?: string; children: React.ReactNode; delay?: number }) {
+  const rect = useRef<DOMRect | null>(null);
   return (
     <article
       className={`spot ${className}`}
       data-reveal
       style={{ transitionDelay: `${delay}ms` }}
+      onPointerEnter={(e) => (rect.current = e.currentTarget.getBoundingClientRect())}
+      onPointerLeave={() => (rect.current = null)}
       onPointerMove={(e) => {
-        const r = e.currentTarget.getBoundingClientRect();
+        const r = rect.current ?? e.currentTarget.getBoundingClientRect();
         e.currentTarget.style.setProperty("--mx", `${e.clientX - r.left}px`);
         e.currentTarget.style.setProperty("--my", `${e.clientY - r.top}px`);
       }}
@@ -112,20 +115,20 @@ export function LandingView({ session, onNavigate }: { session: Session; onNavig
 
       <section className="lp-hero">
         <div className="lp-hero-copy">
-          <span className="eyebrow" data-reveal>
+          <span className="eyebrow">
             <span className="eyebrow-dot" /> Verification as a Service · CLI + MCP
           </span>
-          <h1 className="lp-hero-title" data-reveal style={{ transitionDelay: "60ms" }}>
+          <h1 className="lp-hero-title" style={{ animationDelay: "60ms" }}>
             Give your
             <Rotator />
             a hill to climb.
           </h1>
-          <p className="lp-hero-sub" data-reveal style={{ transitionDelay: "120ms" }}>
+          <p className="lp-hero-sub" style={{ animationDelay: "120ms" }}>
             Attack your Stripe billing against 10&nbsp;invariants. Score&nbsp;0–100.
             <br />
             $0.50 per unique bug. $0.01 per transition. $5&nbsp;free.
           </p>
-          <div className="lp-hero-ctas" data-reveal style={{ transitionDelay: "180ms" }}>
+          <div className="lp-hero-ctas" style={{ animationDelay: "180ms" }}>
             <a href="#/try" className="cta cta-primary" onClick={go("try")} data-testid="cta-try">
               {session.name ? `Continue, ${session.name.split(" ")[0]}` : "Try it now"} <ArrowRight size={16} />
             </a>
@@ -137,7 +140,7 @@ export function LandingView({ session, onNavigate }: { session: Session; onNavig
             </a>
           </div>
         </div>
-        <div className="lp-hero-visual" data-reveal style={{ transitionDelay: "240ms" }}>
+        <div className="lp-hero-visual" style={{ animationDelay: "240ms" }}>
           <HillClimb />
         </div>
       </section>
