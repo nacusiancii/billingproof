@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { Check, LayoutDashboard, Terminal } from "lucide-react";
 import { NameForm } from "../components/NameGate";
 import { clearSession, installCommand, saveSession, type Session } from "../lib/session";
@@ -9,7 +8,7 @@ const AGENT_PROMPT = `Verify my Stripe billing with the BillingProof MCP tools.
 Run billingproof_verify, fix each failing invariant, rerun.
 Stop only at 100/100 with heldOutPassed: true.`;
 
-const MCP_ADD = "claude mcp add billingproof -- billingproof mcp";
+const MCP_ADD = "claude mcp add billingproof -- billingproof mcp --proxy-port 4299";
 
 export function TryView({
   session,
@@ -20,8 +19,7 @@ export function TryView({
   onSession: (s: Session) => void;
   onNavigate: (r: ViewRoute) => void;
 }) {
-  const [localOnly, setLocalOnly] = useState(false);
-  const signedUp = Boolean(session.apiKey) || (localOnly && Boolean(session.name));
+  const signedUp = Boolean(session.apiKey || session.name);
   const step = signedUp ? 2 : 1;
 
   const cmd = installCommand(session);
@@ -49,7 +47,6 @@ export function TryView({
                     className="cta cta-link"
                     onClick={() => {
                       if (!n) return focus();
-                      setLocalOnly(true);
                       onSession(saveSession({ name: n }));
                     }}
                   >
@@ -66,7 +63,6 @@ export function TryView({
                   type="button"
                   className="try-switch"
                   onClick={() => {
-                    setLocalOnly(false);
                     onSession(clearSession());
                   }}
                 >
@@ -100,7 +96,7 @@ export function TryView({
                   </div>
                 </div>
                 <p className="try-hint">
-                  macOS &amp; Linux. {session.apiKey ? "API key included when copied." : "Runs offline with --local."}
+                  macOS &amp; Linux. {session.apiKey ? "API key included when copied. Needs Go 1.24+ until the first release." : "Needs Go 1.24+ until the first release. Runs offline with --local."}
                 </p>
               </div>
             )}
