@@ -142,7 +142,7 @@ For custom auth or database wiring in any language, pass `--driver-cmd "<command
 
 A push to `main` that changes `service/` or the deployment script deploys to `development` after tests and packaging pass.
 CI waits for the new Railway deployment ID at `/ready`, then replays the smoke account's original one-cent run.
-PRs, CLI-only changes and release drafts skip deployment.
+PRs and changes outside `service/` skip deployment.
 
 ### One-time environment setup
 
@@ -151,7 +151,7 @@ PRs, CLI-only changes and release drafts skip deployment.
 2. Generate a domain. Set `PUBLIC_URL` to its HTTPS origin, `NODE_ENV=production`, `RAILPACK_INSTALL_CMD=npm ci --include=dev` and `RAILWAY_DEPLOYMENT_DRAINING_SECONDS=30`.
 3. Set `DATABASE_URL` to a TLS Neon connection with permissions to create schemas and tables.
    Set `STRIPE_SECRET_KEY` to a dedicated Stripe **test** key. The API calls this mode `LIVE_STRIPE` because it contacts Stripe. Live keys are rejected.
-   Development requires a separate `BILLINGPROOF_DB_SCHEMA` (we use `billingproof_railway_dev`) and a random `BILLINGPROOF_PROVISION_TOKEN`.
+   Development requires a separate `BILLINGPROOF_DB_SCHEMA` (we use `billingproof_railway_dev`) and either a random `BILLINGPROOF_PROVISION_TOKEN` or `BILLINGPROOF_OPEN_SIGNUP=true` for open demo sign-up (still rate-limited per IP).
    Keep the local simulator on the default `billingproof` schema.
 4. In GitHub, restrict the matching environment to the `main` branch.
    Add the service origin as variable `SERVICE_URL` and an environment-scoped Railway project token as secret `RAILWAY_TOKEN`.
@@ -218,8 +218,5 @@ make release-binaries  # Build all five binaries, installer, skill and checksums
 After Go and service checks pass on `main`, download the `billingproof-dev-<commit>` artifact from the CI run.
 Extract it, verify `SHA256SUMS`, and mark the binary executable on Linux or macOS.
 
-1. In **Actions → Release → Run workflow**, select `main` and a patch, minor or major bump. The first release is always `v0.1.0`. Later bumps use the highest stable `vX.Y.Z` tag.
-2. Wait for a green run. CI tests the selected commit, checks the hashes, installs the Linux x64 build and verifies the CLI and MCP versions. The workflow attaches those same files to a draft with generated notes.
-3. Review the notes, commit and eight assets under **Releases**. Click **Publish release** when ready. The public installer check runs against the published tag.
-
-Resolve any pending draft before preparing another one. If an upload fails, discard the incomplete draft before retrying. Pushing a tag alone does not publish a release. Service deployment is separate.
+Every merge to `main` publishes a patch release (the first is `v0.1.0`). The Release workflow tests the commit, checks the hashes, installs the Linux x64 build, verifies the CLI and MCP versions, publishes the files with generated notes, then installs from the published tag.
+For a minor or major bump, use **Actions → Release → Run workflow** on `main`. Service deployment runs separately in CI when `service/` changes.

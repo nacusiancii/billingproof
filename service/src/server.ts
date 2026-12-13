@@ -41,9 +41,13 @@ if (process.env.RAILWAY_ENVIRONMENT_NAME) {
   if (!/^https:\/\//.test(publicUrl) || !/^(sk|rk)_test_/.test(process.env.STRIPE_SECRET_KEY ?? "")) {
     throw new Error("Railway requires an HTTPS PUBLIC_URL and a Stripe test key");
   }
+  // Development may allow open sign-up for demos, but only when that is set on purpose.
+  const openSignup = process.env.BILLINGPROOF_OPEN_SIGNUP === "true";
   if (process.env.RAILWAY_ENVIRONMENT_NAME === "development" &&
-      (!process.env.BILLINGPROOF_PROVISION_TOKEN?.trim() || !process.env.BILLINGPROOF_DB_SCHEMA?.trim())) {
-    throw new Error("Railway development requires a provisioning token and a dedicated Postgres schema");
+      ((!process.env.BILLINGPROOF_PROVISION_TOKEN?.trim() && !openSignup) || !process.env.BILLINGPROOF_DB_SCHEMA?.trim())) {
+    throw new Error(
+      "Railway development requires a dedicated Postgres schema and a provisioning token (or BILLINGPROOF_OPEN_SIGNUP=true)"
+    );
   }
 }
 

@@ -48,7 +48,8 @@ jobs:
         with:
           fetch-depth: 0
       - id: changes
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        # The Release workflow reuses this file on the same push; only CI deploys.
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.workflow == 'CI'
         working-directory: .
         run: |
           changes=$(git diff --name-only "${{ github.event.before }}" HEAD -- service/ .github/scripts/deploy-service.sh)
