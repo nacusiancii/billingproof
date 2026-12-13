@@ -11,10 +11,12 @@ coverage.out
 .billingproof/
 .data/
 
-# Node / Service layer
+# Node / Service & Web layers
 service/node_modules/
 service/dist/
 service/.data/
+web/node_modules/
+web/dist/
 *.log
 
 # OS / Editor
