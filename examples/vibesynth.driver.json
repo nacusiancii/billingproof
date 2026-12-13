@@ -1,0 +1,43 @@
+{
+  "name": "VibeSynth AI",
+  "baseUrl": "http://127.0.0.1:4200",
+  "webhookUrl": "{{baseUrl}}/webhooks/stripe",
+  "webhookSecret": "${TARGET_WEBHOOK_SECRET:-whsec_billingproof_vibesynth_secret}",
+  "includedCreditsPerCycle": 1000,
+  "creditUnitStep": 1,
+  "overageUnitCents": 2,
+  "readBillingState": {
+    "method": "GET",
+    "url": "{{baseUrl}}/api/account?customerId={{customerId}}",
+    "fields": {
+      "status": "status",
+      "plan": "plan",
+      "includedCredits": "includedCredits",
+      "onDemandOptIn": "onDemandOptIn",
+      "overageUnitsBilled": "overageUnitsBilled",
+      "overageCostCents": "overageCostCents"
+    }
+  },
+  "consumeUnit": {
+    "method": "POST",
+    "url": "{{baseUrl}}/api/generate",
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "customerId": "{{customerId}}",
+      "units": "{{units}}"
+    }
+  },
+  "setOnDemand": {
+    "method": "POST",
+    "url": "{{baseUrl}}/api/billing/on-demand",
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "customerId": "{{customerId}}",
+      "enabled": "{{enabled}}"
+    }
+  }
+}

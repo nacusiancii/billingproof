@@ -1,0 +1,22 @@
+# Render Free Web Service blueprint.
+# Note: Render Free tier uses an ephemeral /tmp filesystem (state resets on
+# sleep/restart/redeploy). Attach a persistent disk or database for durable
+# multi-tenant state in production.
+services:
+  - type: web
+    name: billingproof-service
+    runtime: node
+    plan: free
+    rootDir: service
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: STRIPE_SECRET_KEY
+        sync: false
+      - key: PUBLIC_URL
+        sync: false
+      - key: DATA_FILE
+        value: /tmp/billingproof-service-state.json

@@ -1,0 +1,60 @@
+{
+  "name": "LaunchCard",
+  "baseUrl": "http://127.0.0.1:4500",
+  "webhookUrl": "{{baseUrl}}/webhooks/stripe",
+  "webhookSecret": "${STRIPE_WEBHOOK_SECRET:-whsec_launchcard_billingproof_secret}",
+  "includedCreditsPerCycle": 1000,
+  "creditUnitStep": 10,
+  "overageUnitCents": 2,
+  "readBillingState": {
+    "method": "GET",
+    "url": "{{baseUrl}}/api/billing/status?customerId={{customerId}}",
+    "fields": {
+      "status": "account.subscriptionStatus",
+      "plan": "account.planName",
+      "includedCredits": "credits.includedRemaining",
+      "onDemandOptIn": "credits.onDemandEnabled",
+      "overageUnitsBilled": "credits.overageCredits",
+      "overageCostCents": "credits.estimatedOverageCents"
+    }
+  },
+  "consumeUnit": {
+    "tiers": [
+      {
+        "units": 40,
+        "method": "POST",
+        "url": "{{baseUrl}}/api/render?customerId={{customerId}}",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "kind": "launch_pack",
+          "outputFormat": "zip"
+        }
+      },
+      {
+        "units": 10,
+        "method": "POST",
+        "url": "{{baseUrl}}/api/render?customerId={{customerId}}",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "kind": "single_card",
+          "formats": ["og"],
+          "outputFormat": "png"
+        }
+      }
+    ]
+  },
+  "setOnDemand": {
+    "method": "POST",
+    "url": "{{baseUrl}}/api/billing/on-demand?customerId={{customerId}}",
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "enabled": "{{enabled}}"
+    }
+  }
+}

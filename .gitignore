@@ -1,0 +1,23 @@
+# Go binaries & build artifacts
+/bin/
+/dist/
+*.exe
+coverage.out
+
+# Local secrets & runtime state
+.env
+.env.*
+!.env.example
+.billingproof/
+.data/
+
+# Node / Service layer
+service/node_modules/
+service/dist/
+service/.data/
+*.log
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
