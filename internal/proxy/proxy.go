@@ -390,7 +390,7 @@ func ConnectRemote(baseURL string) (*RemoteProxy, error) {
 		OK      bool   `json:"ok"`
 		Service string `json:"service"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&health); err != nil || !health.OK {
+	if err := json.NewDecoder(resp.Body).Decode(&health); err != nil || !health.OK || health.Service != "billingproof-proxy" {
 		return nil, fmt.Errorf("endpoint at %s is not a BillingProof shadow proxy", clean)
 	}
 	return &RemoteProxy{baseURL: clean, client: c}, nil

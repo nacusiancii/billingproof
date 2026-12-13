@@ -377,15 +377,15 @@ func cmdReplay(args []string) error {
 		return err
 	}
 
-	shadowProxy := proxy.New()
-	if _, err := shadowProxy.Start(0); err == nil {
+	var shadowProxy proxy.Backend
+	lp := proxy.New()
+	if _, err := lp.Start(0); err == nil {
+		shadowProxy = lp
 		defer func() {
 			stopCtx, stopCancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer stopCancel()
-			_ = shadowProxy.Stop(stopCtx)
+			_ = lp.Stop(stopCtx)
 		}()
-	} else {
-		shadowProxy = nil
 	}
 
 	res, err := engine.ReplayAndShrinkIncident(ctx, events, *condition, drv, shadowProxy)
