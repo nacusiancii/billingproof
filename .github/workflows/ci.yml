@@ -1,6 +1,11 @@
 name: CI
 
 on:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
   pull_request:
   push:
     branches:
@@ -47,3 +52,29 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+
+  package:
+    needs: [go-tests, service-tests]
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ inputs.version || format('dev-{0}', github.sha) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - name: Check version rules
+        run: |
+          next() { printf '%s\n' v1.2.9 v1.2.10 v2.0.0-rc.1 | bash .github/scripts/next-version.sh "$1"; }
+          test "$(bash .github/scripts/next-version.sh patch </dev/null)" = v0.1.0
+          test "$(next patch)" = v1.2.11
+          test "$(next minor)" = v1.3.0
+          test "$(next major)" = v2.0.0
+      - run: make release-binaries
+      - run: bash .github/scripts/check-install.sh "$VERSION" dist
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: billingproof-${{ env.VERSION }}
+          path: dist/
+          if-no-files-found: error

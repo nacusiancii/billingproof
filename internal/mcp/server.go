@@ -46,7 +46,7 @@ type Server struct {
 
 func NewServer(opts Options) *Server {
 	if opts.Version == "" {
-		opts.Version = "0.1.0"
+		opts.Version = "dev"
 	}
 	var c *client.Client
 	if !opts.LocalOnly && opts.Config != nil && opts.Config.APIKey != "" && opts.Config.ServiceURL != "" {
@@ -388,6 +388,7 @@ func (s *Server) toolVerify(ctx context.Context, rawArgs json.RawMessage) map[st
 	}
 
 	run, err := engine.Verify(ctx, engine.VerifyOptions{
+		Version:     s.opts.Version,
 		Driver:      drv,
 		Proxy:       s.opts.Proxy,
 		Seed:        args.Seed,

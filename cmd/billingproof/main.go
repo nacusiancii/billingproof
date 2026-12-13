@@ -21,7 +21,7 @@ import (
 )
 
 // Version is set at build time via -ldflags "-X main.Version=v0.1.0".
-var Version = "0.1.0-dev"
+var Version = "dev"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -270,6 +270,7 @@ func cmdVerify(args []string) error {
 	}
 
 	run, err := engine.Verify(ctx, engine.VerifyOptions{
+		Version:     Version,
 		Driver:      drv,
 		Proxy:       shadowProxy,
 		Seed:        uint32(*seedFlag),
@@ -540,7 +541,7 @@ func cmdMCP(args []string) error {
 }
 
 func printScorecard(run *engine.VerificationRun) {
-	fmt.Printf("\nBillingProof Verification — %s\n", run.TargetName)
+	fmt.Printf("\nBillingProof %s Verification — %s\n", run.Version, run.TargetName)
 	fmt.Printf("Score: %d/%d  |  Run: %s  |  Seed: %d  |  Duration: %dms\n",
 		run.Score, run.MaxScore, run.RunID, run.Seed, run.DurationMs)
 	if run.HeldOutPassed != nil {
