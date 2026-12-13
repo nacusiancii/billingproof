@@ -21,6 +21,8 @@ import {
   fetchRuns,
 } from "../lib/api";
 import { deriveMeterEventsFromRuns, type DemoState } from "../lib/demoStore";
+import { saveSession, type Session } from "../lib/session";
+import { NameGate } from "../components/NameGate";
 import type { BudgetView, MeterEventRow, StoredRun, ViewRoute } from "../lib/types";
 import {
   Badge,
@@ -44,22 +46,29 @@ const DISPLAY_FX: Record<DisplayCurrency, number> = {
 };
 
 export function DashboardView({
+  session,
+  onSession,
   serviceUrl,
   onServiceUrlChange,
   demoState,
   onDemoTopUp,
   onNavigate,
 }: {
+  session: Session;
+  onSession: (s: Session) => void;
   serviceUrl: string;
   onServiceUrlChange: (url: string) => void;
   demoState: DemoState;
   onDemoTopUp: () => void;
   onNavigate: (route: ViewRoute) => void;
 }) {
-  const [apiKey, setApiKey] = useState<string>(() => sessionStorage.getItem("bp_api_key") || "");
-  const [mode, setMode] = useState<"demo" | "live">(() =>
-    sessionStorage.getItem("bp_api_key") ? "live" : "demo"
-  );
+  const [apiKey, setApiKeyState] = useState<string>(session.apiKey);
+  const setApiKey = (k: string) => {
+    setApiKeyState(k);
+    onSession(saveSession({ apiKey: k }));
+  };
+  const [mode, setMode] = useState<"demo" | "live">(session.apiKey ? "live" : "demo");
+  const [gateOpen, setGateOpen] = useState(!session.apiKey);
 
   const [showConnect, setShowConnect] = useState(false);
   const [showKey, setShowKey] = useState(false);
@@ -161,7 +170,6 @@ export function DashboardView({
     setLiveRuns([]);
     setPendingCheckout(null);
     onServiceUrlChange(cleanedUrl);
-    sessionStorage.setItem("bp_api_key", cleanedKey);
     setApiKey(cleanedKey);
     setMode("live");
     setConnectNonce((n) => n + 1);
@@ -184,7 +192,7 @@ export function DashboardView({
       setLiveRuns([]);
       setPendingCheckout(null);
       onServiceUrlChange(cleanedUrl);
-      sessionStorage.setItem("bp_api_key", created.apiKey);
+      if (teamName.trim()) onSession(saveSession({ name: teamName }));
       setApiKey(created.apiKey);
       setKeyDraft(created.apiKey);
       setMode("live");
@@ -256,8 +264,34 @@ export function DashboardView({
     }
   };
 
+  if (gateOpen && !apiKey) {
+    return (
+      <NameGate
+        initialName={session.name}
+        serviceUrl={serviceUrl}
+        onCreated={(name, key) => {
+          onSession(saveSession({ name, apiKey: key }));
+          setApiKeyState(key);
+          setKeyDraft(key);
+          setMode("live");
+          setGateOpen(false);
+        }}
+        onDemo={() => setGateOpen(false)}
+        onHaveKey={() => {
+          setGateOpen(false);
+          setShowConnect(true);
+        }}
+      />
+    );
+  }
+
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+      {session.name && (
+        <h1 className="dash-hello">
+          Hi, {session.name.split(" ")[0]}.
+        </h1>
+      )}
       {/* Top Mode & Zero-Login Banner */}
       <div className="banner banner-indigo">
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
@@ -378,7 +412,6 @@ export function DashboardView({
                     type="button"
                     className="btn btn-sm"
                     onClick={() => {
-                      sessionStorage.removeItem("bp_api_key");
                       setApiKey("");
                       setKeyDraft("");
                       setLiveBudget(null);
