@@ -72,13 +72,17 @@ func (r *checkoutRunner) create(req driver.PaymentRequest) (checkoutOrder, error
 	order := checkoutOrder{Status: out.StatusCode, OrderID: out.OrderID, StripeID: out.StripeID}
 	all := r.payments()
 	// A nil list means the proxy could not be read; never guess a window then.
-	order.ProxyRead = beforeList != nil && all != nil
-	if order.ProxyRead && len(beforeList) <= len(all) {
+	order.ProxyRead = beforeList != nil && all != nil && len(beforeList) <= len(all)
+	if order.ProxyRead {
 		window := all[len(beforeList):]
 		if len(window) > 0 {
 			var sum int64
 			var catalog []string
 			for i := range window {
+				// An invoice item never attached to an invoice is never billed.
+				if window[i].Kind == "invoiceitem" && window[i].Invoice == "" {
+					continue
+				}
 				sum += window[i].AmountCents
 				catalog = append(catalog, window[i].CatalogItems...)
 				switch window[i].Kind {
@@ -461,7 +465,10 @@ func (r *checkoutRunner) invPrice() (InvariantResult, error) {
 		if err != nil {
 			return InvariantResult{}, err
 		}
-		if honest.Source == "stripe" && o.Source != "stripe" && o.ProxyRead {
+		if honest.Source == "stripe" && !o.ProxyRead {
+			continue // couldn't read the proxy for this call; can't judge it
+		}
+		if honest.Source == "stripe" && o.Source != "stripe" {
 			// The honest order reached Stripe but this one didn't; an amount
 			// in the app's own response doesn't make it charged.
 			o.Charged, o.Catalog = nil, ""

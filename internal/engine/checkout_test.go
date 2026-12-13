@@ -454,3 +454,39 @@ func TestCheckoutResponseAmountDoesNotMaskSkippedStripeCall(t *testing.T) {
 		t.Fatalf("free order hidden by response amountCents: %+v", p)
 	}
 }
+
+// flakyProxy fails every payments read after the first two (the honest call).
+type flakyProxy struct {
+	*proxy.ShadowProxy
+	reads int
+}
+
+func (f *flakyProxy) Payments() []proxy.RecordedPayment {
+	f.reads++
+	if f.reads > 2 {
+		return nil
+	}
+	return f.ShadowProxy.Payments()
+}
+
+func TestCheckoutFailedProxyReadIsNotAViolation(t *testing.T) {
+	sp := proxy.New(provider.Default().ProxyHandler())
+	stripeBase, err := sp.Start(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sp.Stop(context.Background()) }()
+	app := startFreightApp(t, stripeBase, freightBugs{})
+	defer app.Close()
+	drv, err := driver.NewCheckoutDriver(freightDriverConfig(app.URL, false), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := Verify(context.Background(), VerifyOptions{Driver: drv, Proxy: &flakyProxy{ShadowProxy: sp}, Seed: 3, Only: []InvariantID{InvPrice}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := invByID(run, InvPrice); !p.Passed {
+		t.Fatalf("unreadable proxy must not fail a correct app: %s", p.Observed)
+	}
+}
