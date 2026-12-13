@@ -22,43 +22,6 @@ jobs:
       - run: go vet ./...
       - run: go test -race ./...
 
-  deploy-development:
-    needs: [go-tests, service-tests]
-    if: needs.service-tests.outputs.deploy == 'true'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    environment: development
-    concurrency: railway-development
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - run: bash .github/scripts/deploy-service.sh development
-        env:
-          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
-          SERVICE_URL: ${{ vars.SERVICE_URL }}
-          BILLINGPROOF_API_KEY: ${{ secrets.BILLINGPROOF_API_KEY }}
-
-  deploy-production:
-    needs: deploy-development
-    if: vars.ENABLE_RAILWAY_PRODUCTION == 'true'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    environment: production
-    concurrency: railway-production
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - run: bash .github/scripts/deploy-service.sh production
-        env:
-          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
-          SERVICE_URL: ${{ vars.SERVICE_URL }}
-
   service-tests:
     runs-on: ubuntu-latest
     outputs:
@@ -88,7 +51,8 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         working-directory: .
         run: |
-          if ! git diff --quiet "${{ github.event.before }}" HEAD -- service/ .github/scripts/deploy-service.sh; then
+          changes=$(git diff --name-only "${{ github.event.before }}" HEAD -- service/ .github/scripts/deploy-service.sh)
+          if [[ -n "$changes" ]]; then
             echo "deploy=true" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/setup-node@v4
@@ -126,3 +90,40 @@ jobs:
           name: billingproof-${{ env.VERSION }}
           path: dist/
           if-no-files-found: error
+
+  deploy-development:
+    needs: [service-tests, package]
+    if: needs.service-tests.outputs.deploy == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    environment: development
+    concurrency: railway-development
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash .github/scripts/deploy-service.sh development
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+          SERVICE_URL: ${{ vars.SERVICE_URL }}
+          BILLINGPROOF_API_KEY: ${{ secrets.BILLINGPROOF_API_KEY }}
+
+  deploy-production:
+    needs: deploy-development
+    if: vars.ENABLE_RAILWAY_PRODUCTION == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    environment: production
+    concurrency: railway-production
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash .github/scripts/deploy-service.sh production
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+          SERVICE_URL: ${{ vars.SERVICE_URL }}
