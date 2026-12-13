@@ -8,6 +8,7 @@ function fingerprint(apiKey: string): Buffer {
 
 export class ServiceStore {
   private readonly pool: Pool;
+  private readonly pendingWrites = new Map<string, Promise<unknown>>();
 
   constructor(databaseUrl: string, private readonly schema = "billingproof") {
     if (!databaseUrl?.trim()) throw new Error("DATABASE_URL is required");
@@ -128,10 +129,11 @@ export class ServiceStore {
     return result.rows[0];
   }
 
-  // The lock covers reading the balance, Stripe operations, and committing the
-  // corresponding receipt or checkout. Other accounts can proceed independently.
   async withAccount<T>(tenantId: string, work: (t: TenantRecord, db: PoolClient) => Promise<T>): Promise<T> {
-    return this.transaction(async (db) => {
+    // Queue locally before checkout so one busy account cannot tie up the whole
+    // pool waiting on itself. The database lock still coordinates other servers.
+    const previous = this.pendingWrites.get(tenantId);
+    const write = () => this.transaction(async (db) => {
       const { rows: [t] } = await db.query<TenantRecord>(
         `SELECT * FROM ${this.schema}.accounts WHERE "tenantId"=$1 FOR UPDATE`, [tenantId]);
       const result = await work(t, db);
@@ -144,6 +146,13 @@ export class ServiceStore {
           t.lastCheckoutUrl, t.lastCheckoutSessionId]);
       return result;
     });
+    const pending = previous ? previous.then(write, write) : write();
+    this.pendingWrites.set(tenantId, pending);
+    try {
+      return await pending;
+    } finally {
+      if (this.pendingWrites.get(tenantId) === pending) this.pendingWrites.delete(tenantId);
+    }
   }
 
   async findRun(db: PoolClient, tenantId: string, runId: string): Promise<StoredRun | undefined> {
