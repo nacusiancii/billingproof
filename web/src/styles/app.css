@@ -1015,3 +1015,74 @@ button {
     overflow-wrap: anywhere;
   }
 }
+
+/* ==========================================================================
+   Verification Targets Roadmap Cards
+   ========================================================================== */
+
+.integration-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 15px;
+  text-align: left;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-xs);
+  transition: border-color var(--ease-fast), background var(--ease-fast), box-shadow var(--ease-fast);
+}
+
+.integration-card:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+
+.integration-card.active {
+  border-color: var(--accent-indigo-border);
+  background: var(--accent-indigo-soft);
+  box-shadow: var(--shadow-xs);
+}
+
+.integration-card:focus-visible {
+  outline: none;
+  box-shadow: var(--shadow-focus);
+}
+
+.integration-detail {
+  padding: 16px 18px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-xs);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.integration-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.integration-meta-box {
+  padding: 9px 11px;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.integration-meta-box code {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 680px) {
+  .integration-meta-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

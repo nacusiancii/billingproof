@@ -1,13 +1,13 @@
 # BillingProof
 
-Deterministic Stripe billing chaos verifier and multi-tenant Stripe metering backend.
+Verification as a service — verify your payment integrations before incidents hit production. Deterministic billing chaos verifier (CLI + MCP) and multi-tenant Stripe metering backend.
 
 ## Architecture
 
 BillingProof is split into two layers:
 
 1. **User Layer (`cmd/billingproof`, static Go binary)**
-   - Runs locally against any already-running target app with zero Stripe secret keys and zero runtime dependencies.
+   - Runs locally against any already-running target app with zero live provider secret keys and zero runtime dependencies.
    - Single binary provides both **CLI** (`init`, `verify`, `replay`, `proxy`, `budget`, `topup`) and **MCP stdio server** (`billingproof mcp`).
    - Embeds a local `STRIPE_API_BASE` recording and canonical-state shadow proxy (`POST /v1/billing/meter_events` with `identifier` deduplication, `GET /v1/subscriptions/:id`, `GET /v1/customers/:id`).
    - Verifies 6 liveness-guarded invariants (`INV-SIG`, `INV-IDEM`, `INV-MONO`, `INV-REVOKE`, `INV-OVERAGE`, `INV-COMMUTE`), shrinks failing traces via Zeller's `ddmin`, and runs a held-out random seed check on `100/100`.
@@ -17,6 +17,16 @@ BillingProof is split into two layers:
    - Reuses two shared Stripe Billing Meters (`bp_chaos_transition` at `$0.01`/transition and `bp_defect_caught` at `$0.50`/unique defect, strictly idempotent per `tenant:target:invariantId`).
    - Provisions an isolated Stripe Customer + `$5.00` Credit Grant per tenant, enforces a 200-transition circuit breaker (`HTTP 402` + Stripe Checkout `$10` top-up URL), and verifies `payment_status === "paid"` idempotently (`HTTP 409` on replay or unpaid sessions).
    - Refuses `sk_live_` / `rk_live_` keys unconditionally (test/sandbox keys only).
+
+## Supported & Planned Integrations
+
+BillingProof's hosted metering stays on Stripe while the User Layer verifier expands across payment providers and CRM sync targets. See [docs/multi-provider-roadmap.md](docs/multi-provider-roadmap.md) for the adapter boundary and phased rollout.
+
+| Integration | Role | Status | Verification Scope |
+| --- | --- | --- | --- |
+| **Stripe** | Payment Provider | **Live** | 6 invariants (`100 pts`) + `STRIPE_API_BASE` shadow proxy |
+| **Paddle (Billing v2)** | Payment Provider | **Planned (Phase 2)** | 6/6 invariant parity (`Paddle-Signature`, `transaction.completed`, `subscription.*`) + `PADDLE_API_BASE` shadow proxy |
+| **HubSpot CRM Sync** | CRM Drift Connector | **Planned (Phase 3)** | `INV-CRM-SYNC` via `HUBSPOT_API_BASE` shadow proxy (duplicate deals, zombie active stages, missed churn updates) |
 
 ---
 
