@@ -221,7 +221,7 @@ export function HowView({ onNavigate }: { onNavigate: (r: ViewRoute) => void }) 
               role="tab"
               aria-selected={n === i}
               aria-label={`Step ${n + 1}: ${s.title}`}
-              className={`how-seg ${n < i ? "done" : ""} ${n === i ? "now" : ""} ${n === i && playing && n < last ? "playing" : ""}`}
+              className={`how-seg ${n < i ? "done" : ""} ${n === i ? "now" : ""} ${n === i && n < last ? "timed" : ""} ${n === i && playing ? "playing" : ""}`}
               style={{ ["--dur" as string]: `${SCENE_MS}ms` }}
               onClick={() => goTo(n)}
             >

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { BookOpen, ExternalLink, FlaskConical, LayoutDashboard, Play } from "lucide-react";
 import { DEFAULT_SERVICE_URL, fetchHealth } from "./lib/api";
 import {
@@ -10,13 +10,15 @@ import {
 } from "./lib/demoStore";
 import type { HealthResponse, ViewRoute } from "./lib/types";
 import { Badge, formatModeLabel, formatServiceHost } from "./components/Primitives";
-import { QuickStartView } from "./views/QuickStartView";
-import { DashboardView } from "./views/DashboardView";
-import { ChaosLabView } from "./views/ChaosLabView";
-import { DesignSystemView } from "./views/DesignSystemView";
 import { LandingView } from "./views/LandingView";
-import { TryView } from "./views/TryView";
-import { HowView } from "./views/HowView";
+
+// Only the landing page ships in the first chunk.
+const QuickStartView = lazy(() => import("./views/QuickStartView").then((m) => ({ default: m.QuickStartView })));
+const DashboardView = lazy(() => import("./views/DashboardView").then((m) => ({ default: m.DashboardView })));
+const ChaosLabView = lazy(() => import("./views/ChaosLabView").then((m) => ({ default: m.ChaosLabView })));
+const DesignSystemView = lazy(() => import("./views/DesignSystemView").then((m) => ({ default: m.DesignSystemView })));
+const TryView = lazy(() => import("./views/TryView").then((m) => ({ default: m.TryView })));
+const HowView = lazy(() => import("./views/HowView").then((m) => ({ default: m.HowView })));
 import { loadSession, type Session } from "./lib/session";
 
 const ROUTE_HASH: Record<ViewRoute, string> = {
@@ -113,6 +115,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    if (immersive) return;
     let active = true;
     setHealthOffline(false);
     fetchHealth(serviceUrl)
@@ -128,7 +131,7 @@ export function App() {
     return () => {
       active = false;
     };
-  }, [serviceUrl]);
+  }, [serviceUrl, immersive]);
 
   const handleServiceUrlChange = (url: string) => {
     const cleaned = url.trim().replace(/\/+$/, "") || DEFAULT_SERVICE_URL;
@@ -225,6 +228,7 @@ export function App() {
       </header>
 
       {route === "home" && <LandingView session={session} onNavigate={navigate} />}
+      <Suspense fallback={<div className="route-loading" />}>
       {route === "try" && <TryView session={session} onSession={setSession} onNavigate={navigate} />}
       {route === "how" && <HowView onNavigate={navigate} />}
 
@@ -254,6 +258,8 @@ export function App() {
         )}
         {route === "design-system" && <DesignSystemView />}
       </main>
+
+      </Suspense>
 
       <footer className="footer" hidden={immersive}>
         <div className="footer-inner">
