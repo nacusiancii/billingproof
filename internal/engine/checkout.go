@@ -412,9 +412,19 @@ func (r *checkoutRunner) invPrice() (InvariantResult, error) {
 		low := strings.ToLower(p)
 		switch {
 		case strings.Contains(low, "discount") || strings.Contains(low, "coupon"):
-			tampers = append(tampers, tamper{p, f*10 + 100})
+			// One out-of-range value, plus one a range validator accepts
+			// (90% as a fraction or as a percent).
+			inRange := float64(90)
+			if f > 0 && f < 1 {
+				inRange = 0.9
+			}
+			tampers = append(tampers, tamper{p, f*10 + 100}, tamper{p, inRange})
 		case f == 0:
 			tampers = append(tampers, tamper{p, float64(1)})
+		case f == 1:
+			// Strict positive-integer APIs reject 0.01 and -1; 2 still proves
+			// the client controls the price.
+			tampers = append(tampers, tamper{p, f * factor}, tamper{p, -f}, tamper{p, float64(2)})
 		case f == math.Trunc(f) && f > 1:
 			// Whole-number prices stay whole so strictly typed APIs can't
 			// reject the tamper for its type alone.
@@ -442,6 +452,11 @@ func (r *checkoutRunner) invPrice() (InvariantResult, error) {
 		o, err := r.create(req)
 		if err != nil {
 			return InvariantResult{}, err
+		}
+		if honest.Source == "stripe" && o.Source != "stripe" {
+			// The honest order reached Stripe but this one didn't; an amount
+			// in the app's own response doesn't make it charged.
+			o.Charged, o.Catalog = nil, ""
 		}
 		if o.Status < 200 || o.Status >= 300 || sameCharge(o, honest) {
 			continue

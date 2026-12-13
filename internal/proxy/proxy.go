@@ -395,6 +395,9 @@ func (r *RemoteProxy) Payments() []RecordedPayment {
 		return nil
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil
+	}
 	var out struct {
 		Payments []RecordedPayment `json:"payments"`
 	}

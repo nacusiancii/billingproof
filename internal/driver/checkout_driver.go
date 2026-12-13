@@ -8,11 +8,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const (
@@ -220,18 +220,66 @@ func (d *CheckoutJSONDriver) CreatePayment(ctx context.Context, req PaymentReque
 }
 
 var (
-	priceNameRe     = regexp.MustCompile(`(?i)(price|rate|amount|cost|fee)`)
-	weakPriceNameRe = regexp.MustCompile(`(?i)(total|discount|coupon)`)
-	// Quantities change the charge legitimately, so "total"-style names that
-	// are really quantities (totalWeightKg, totalItems) are not tampered.
-	quantityNameRe = regexp.MustCompile(`(?i)(weight|qty|quantity|count|units|items|kg|lbs|hours|seats)`)
+	// Words are matched whole after splitting camelCase/snake_case keys, so
+	// "squareFeet" is not a fee and "seaRatePerKg" is a rate.
+	priceWords    = wordSet("price", "prices", "rate", "rates", "amount", "cost", "costs", "fee", "fees", "discount", "coupon", "charge", "tariff")
+	weakWords     = wordSet("total", "subtotal")
+	quantityWords = wordSet("weight", "qty", "quantity", "count", "units", "items", "kg", "lbs", "hours", "seats", "feet", "ft", "area", "length", "distance", "miles", "km")
 )
 
-func looksLikePrice(key string) bool {
-	if priceNameRe.MatchString(key) {
-		return true
+func wordSet(ws ...string) map[string]bool {
+	m := make(map[string]bool, len(ws))
+	for _, w := range ws {
+		m[w] = true
 	}
-	return weakPriceNameRe.MatchString(key) && !quantityNameRe.MatchString(key)
+	return m
+}
+
+// keyWords splits "seaRatePerKg", "unit_amount" or "URLRate" into lowercase
+// words.
+func keyWords(key string) []string {
+	var out []string
+	var cur []rune
+	flush := func() {
+		if len(cur) > 0 {
+			out = append(out, strings.ToLower(string(cur)))
+			cur = cur[:0]
+		}
+	}
+	rs := []rune(key)
+	for i, r := range rs {
+		switch {
+		case !unicode.IsLetter(r) && !unicode.IsDigit(r):
+			flush()
+			continue
+		case unicode.IsUpper(r) && len(cur) > 0:
+			prevLower := unicode.IsLower(rs[i-1]) || unicode.IsDigit(rs[i-1])
+			nextLower := i+1 < len(rs) && unicode.IsLower(rs[i+1])
+			if prevLower || (unicode.IsUpper(rs[i-1]) && nextLower) {
+				flush()
+			}
+		}
+		cur = append(cur, r)
+	}
+	flush()
+	return out
+}
+
+// looksLikePrice: any price word; or a total/subtotal that isn't a quantity
+// (totalWeightKg is a quantity).
+func looksLikePrice(key string) bool {
+	weak, qty := false, false
+	for _, w := range keyWords(key) {
+		switch {
+		case priceWords[w]:
+			return true
+		case weakWords[w]:
+			weak = true
+		case quantityWords[w]:
+			qty = true
+		}
+	}
+	return weak && !qty
 }
 
 // PriceFields returns every numeric body field whose name looks like a price,

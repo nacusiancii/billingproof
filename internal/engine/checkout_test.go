@@ -31,6 +31,8 @@ type freightBugs struct {
 	freeIfNonPositive bool // with trustClientRate: a <=0 total skips Stripe and returns 200
 	catalogPrice      bool // correct: Checkout with a dashboard price id + server-side quantity
 	retrieveInWebhook bool // correct: re-retrieves the Stripe object in the webhook handler
+	pendingItems      bool // correct: creates the invoice item before the invoice
+	trustDiscount     bool // bug: applies the client's discount percent
 }
 
 type freightOrder struct {
@@ -76,6 +78,7 @@ func startFreightApp(t *testing.T, stripeBase string, bugs freightBugs) *httptes
 				OrderRef string  `json:"orderRef"`
 				WeightKg float64 `json:"weightKg"`
 				SeaRate  float64 `json:"seaRate"`
+				Discount float64 `json:"discount"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&in)
 			if bugs.dedupeByRef {
@@ -92,6 +95,9 @@ func startFreightApp(t *testing.T, stripeBase string, bugs freightBugs) *httptes
 				rate = in.SeaRate * 100
 			}
 			amount := int(in.WeightKg*rate + 0.5)
+			if bugs.trustDiscount && in.Discount > 0 && in.Discount <= 100 {
+				amount -= amount * int(in.Discount) / 100
+			}
 			if bugs.freeIfNonPositive && amount <= 0 {
 				mu.Lock()
 				orders[in.OrderRef] = &freightOrder{Paid: true}
@@ -116,9 +122,15 @@ func startFreightApp(t *testing.T, stripeBase string, bugs freightBugs) *httptes
 				})
 				stripeID, _ = cs["id"].(string)
 			} else {
-				inv := stripe("/v1/invoices", url.Values{"customer": {"cus_x"}, "metadata[orderId]": {in.OrderRef}})
+				cust := "cus_" + in.OrderRef
+				if bugs.pendingItems {
+					stripe("/v1/invoiceitems", url.Values{"customer": {cust}, "amount": {fmt.Sprint(amount)}, "currency": {"usd"}})
+				}
+				inv := stripe("/v1/invoices", url.Values{"customer": {cust}, "metadata[orderId]": {in.OrderRef}})
 				invID, _ := inv["id"].(string)
-				stripe("/v1/invoiceitems", url.Values{"customer": {"cus_x"}, "invoice": {invID}, "amount": {fmt.Sprint(amount)}, "currency": {"usd"}})
+				if !bugs.pendingItems {
+					stripe("/v1/invoiceitems", url.Values{"customer": {cust}, "invoice": {invID}, "amount": {fmt.Sprint(amount)}, "currency": {"usd"}})
+				}
 				stripe("/v1/invoices/"+invID+"/finalize", url.Values{})
 				stripeID = invID
 			}
@@ -180,11 +192,15 @@ func startFreightApp(t *testing.T, stripeBase string, bugs freightBugs) *httptes
 				obj := ev.Data.Object
 				switch obj.Object {
 				case "checkout.session":
-					got := stripeGet("/v1/checkout/sessions/" + obj.ID)
-					paid = got["payment_status"] == "paid"
+					// Stripe's fulfillment guide: retrieve with line items.
+					got := stripeGet("/v1/checkout/sessions/" + obj.ID + "?expand[]=line_items")
+					items, _ := got["line_items"].(map[string]any)
+					data, _ := items["data"].([]any)
+					paid = got["payment_status"] == "paid" && len(data) > 0
 				case "invoice":
 					got := stripeGet("/v1/invoices/" + obj.ID)
-					paid = got["status"] == "paid"
+					o := orders[ref]
+					paid = got["status"] == "paid" && o != nil && got["amount_paid"] == float64(o.AmountCents)
 				}
 			}
 			if o := orders[ref]; o != nil && paid {
@@ -208,7 +224,7 @@ func freightDriverConfig(baseURL string, withWebhook bool) driver.CheckoutDriver
 			RequestSpec: driver.RequestSpec{
 				Method: "POST",
 				URL:    "{{baseUrl}}/api/invoices",
-				Body:   map[string]any{"orderRef": "{{orderRef}}", "customerEmail": "{{email}}", "weightKg": float64(1435), "seaRate": float64(1)},
+				Body:   map[string]any{"orderRef": "{{orderRef}}", "customerEmail": "{{email}}", "weightKg": float64(1435), "seaRate": float64(1), "discount": float64(0)},
 			},
 			Fields: map[string]string{"orderId": "orderId"},
 		},
@@ -311,6 +327,7 @@ func TestCheckoutEachBugFailsItsInvariant(t *testing.T) {
 		{freightBugs{paidOnCreate: true}, InvFulfill},
 		{freightBugs{noIdem: true}, InvPayIdem},
 		{freightBugs{checkout: true, trustClientRate: true}, InvPrice},
+		{freightBugs{trustDiscount: true}, InvPrice},
 	}
 	for _, c := range cases {
 		run := runFreight(t, c.bugs, true)
@@ -397,6 +414,8 @@ func TestCheckoutCorrectPatternsScore100(t *testing.T) {
 		{catalogPrice: true},
 		{retrieveInWebhook: true},
 		{checkout: true, retrieveInWebhook: true},
+		{pendingItems: true, retrieveInWebhook: true},
+		{catalogPrice: true, retrieveInWebhook: true},
 		{dedupeByRef: true},
 	} {
 		run := runFreight(t, bugs, true)

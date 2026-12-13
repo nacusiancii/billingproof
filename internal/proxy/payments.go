@@ -28,9 +28,18 @@ type RecordedPayment struct {
 	Metadata          map[string]string `json:"metadata,omitempty"`
 	// CatalogItems lists prices the proxy never saw created, as "price_x*qty".
 	// Their amount is unknown, so callers compare them by id and quantity.
-	CatalogItems []string `json:"catalogItems,omitempty"`
-	Invoice      string   `json:"invoice,omitempty"` // invoice items only
-	Paid         bool     `json:"paid,omitempty"`
+	CatalogItems []string   `json:"catalogItems,omitempty"`
+	Invoice      string     `json:"invoice,omitempty"` // invoice items only
+	Paid         bool       `json:"paid,omitempty"`
+	LineItems    []LineItem `json:"lineItems,omitempty"` // checkout sessions only
+}
+
+// LineItem is one checkout session line, served back on retrieve with
+// expand[]=line_items and from /line_items.
+type LineItem struct {
+	Price      string `json:"price,omitempty"`
+	UnitAmount int64  `json:"unitAmount"`
+	Quantity   int64  `json:"quantity"`
 }
 
 var paymentSeq atomic.Int64
@@ -204,6 +213,10 @@ func (p *Store) handlePayments(w http.ResponseWriter, r *http.Request, rawBody s
 		WriteJSON(w, http.StatusOK, map[string]any{"id": id, "object": "customer", "email": vals.Get("email"), "metadata": metadataOf(vals, "")})
 		return true
 
+	case path == "/v1/products":
+		WriteJSON(w, http.StatusOK, map[string]any{"id": nextPaymentID("prod"), "object": "product", "name": vals.Get("name")})
+		return true
+
 	case path == "/v1/prices":
 		id := nextPaymentID("price")
 		amt, _ := centsOf(vals, "unit_amount")
@@ -220,6 +233,7 @@ func (p *Store) handlePayments(w http.ResponseWriter, r *http.Request, rawBody s
 		id := nextPaymentID("cs")
 		var total int64
 		var catalog []string
+		var lines []LineItem
 		for i := 0; ; i++ {
 			base := fmt.Sprintf("line_items[%d]", i)
 			found := false
@@ -233,11 +247,14 @@ func (p *Store) handlePayments(w http.ResponseWriter, r *http.Request, rawBody s
 				break
 			}
 			qty := qtyOf(vals, bk(base, "quantity"))
-			if unit, ok := p.unitAmount(vals, base); ok {
+			priceID := vals.Get(bk(base, "price"))
+			unit, ok := p.unitAmount(vals, base)
+			if ok {
 				total += unit * qty
-			} else {
-				catalog = append(catalog, fmt.Sprintf("%s*%d", vals.Get(bk(base, "price")), qty))
+			} else if priceID != "" {
+				catalog = append(catalog, fmt.Sprintf("%s*%d", priceID, qty))
 			}
+			lines = append(lines, LineItem{Price: priceID, UnitAmount: unit, Quantity: qty})
 			if c := vals.Get(bk(base, "price_data", "currency")); c != "" && currency == "" {
 				currency = c
 			}
@@ -248,7 +265,7 @@ func (p *Store) handlePayments(w http.ResponseWriter, r *http.Request, rawBody s
 		}
 		rec := RecordedPayment{Kind: "checkout.session", ID: id, AmountCents: total, Currency: currency,
 			Customer: vals.Get("customer"), ClientReferenceID: vals.Get("client_reference_id"), Metadata: metadataOf(vals, ""),
-			CatalogItems: catalog}
+			CatalogItems: catalog, LineItems: lines}
 		p.recordPayment(rec)
 		obj := p.paymentJSON(rec)
 		obj["mode"] = mode
@@ -272,8 +289,8 @@ func (p *Store) handlePayments(w http.ResponseWriter, r *http.Request, rawBody s
 			qty := qtyOf(vals, "quantity")
 			if unit, known := p.unitAmount(vals, ""); known {
 				amt = unit * qty
-			} else {
-				catalog = []string{fmt.Sprintf("%s*%d", vals.Get("price"), qty)}
+			} else if pid := vals.Get("price"); pid != "" {
+				catalog = []string{fmt.Sprintf("%s*%d", pid, qty)}
 			}
 		}
 		p.recordPayment(RecordedPayment{Kind: "invoiceitem", ID: id, AmountCents: amt, Currency: currency,
@@ -284,6 +301,7 @@ func (p *Store) handlePayments(w http.ResponseWriter, r *http.Request, rawBody s
 	case path == "/v1/invoices":
 		id := nextPaymentID("in")
 		rec := RecordedPayment{Kind: "invoice", ID: id, Currency: currency, Customer: vals.Get("customer"), Metadata: metadataOf(vals, "")}
+		p.attachPendingItems(rec.Customer, id)
 		p.recordPayment(rec)
 		obj := p.paymentJSON(rec)
 		obj["status"] = "draft"
@@ -322,6 +340,17 @@ func (p *Store) handlePaymentReads(w http.ResponseWriter, r *http.Request) bool 
 		return false
 	}
 	path := r.URL.Path
+	if strings.HasPrefix(path, "/v1/prices/") {
+		id := strings.TrimPrefix(path, "/v1/prices/")
+		p.mu.RLock()
+		amt, ok := p.prices[id]
+		p.mu.RUnlock()
+		if ok {
+			WriteJSON(w, http.StatusOK, map[string]any{"id": id, "object": "price", "unit_amount": amt})
+			return true
+		}
+		return false
+	}
 	if listPaths[path] {
 		WriteJSON(w, http.StatusOK, map[string]any{"object": "list", "data": []any{}, "has_more": false, "url": path})
 		return true
@@ -336,7 +365,7 @@ func (p *Store) handlePaymentReads(w http.ResponseWriter, r *http.Request) bool 
 			return false
 		}
 		if len(parts) == 2 && parts[1] == "line_items" {
-			WriteJSON(w, http.StatusOK, map[string]any{"object": "list", "data": []any{}, "has_more": false})
+			WriteJSON(w, http.StatusOK, lineItemsJSON(rec))
 			return true
 		}
 		if len(parts) == 1 {
@@ -345,6 +374,33 @@ func (p *Store) handlePaymentReads(w http.ResponseWriter, r *http.Request) bool 
 		}
 	}
 	return false
+}
+
+func lineItemsJSON(rec RecordedPayment) map[string]any {
+	data := []any{}
+	for i, li := range rec.LineItems {
+		data = append(data, map[string]any{
+			"id": fmt.Sprintf("li_%s_%d", rec.ID, i), "object": "item", "quantity": li.Quantity,
+			"amount_total": li.UnitAmount * li.Quantity, "amount_subtotal": li.UnitAmount * li.Quantity, "currency": rec.Currency,
+			"price": map[string]any{"id": li.Price, "object": "price", "unit_amount": li.UnitAmount},
+		})
+	}
+	return map[string]any{"object": "list", "data": data, "has_more": false}
+}
+
+// attachPendingItems moves a customer's unattached invoice items onto a new
+// invoice, as Stripe does when an invoice is created after its items.
+func (p *Store) attachPendingItems(customer, invoiceID string) {
+	if customer == "" {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for i := range p.payments {
+		if p.payments[i].Kind == "invoiceitem" && p.payments[i].Invoice == "" && p.payments[i].Customer == customer {
+			p.payments[i].Invoice = invoiceID
+		}
+	}
 }
 
 // invoiceTotal sums the invoice items attached to an invoice.
@@ -380,8 +436,12 @@ func (p *Store) paymentJSON(rec RecordedPayment) map[string]any {
 		if rec.Paid {
 			status = "succeeded"
 		}
+		received := int64(0)
+		if rec.Paid {
+			received = rec.AmountCents
+		}
 		return map[string]any{
-			"id": rec.ID, "object": "payment_intent", "amount": rec.AmountCents, "currency": rec.Currency, "status": status,
+			"id": rec.ID, "object": "payment_intent", "amount": rec.AmountCents, "amount_received": received, "currency": rec.Currency, "status": status,
 			"client_secret": rec.ID + "_secret_bp", "metadata": rec.Metadata, "customer": rec.Customer,
 		}
 	default:
@@ -393,6 +453,7 @@ func (p *Store) paymentJSON(rec RecordedPayment) map[string]any {
 			"id": rec.ID, "object": "checkout.session", "url": "https://checkout.stripe.test/c/pay/" + rec.ID,
 			"amount_total": rec.AmountCents, "currency": rec.Currency, "payment_status": ps, "status": map[bool]string{true: "complete", false: "open"}[rec.Paid],
 			"client_reference_id": rec.ClientReferenceID, "metadata": rec.Metadata, "mode": "payment", "customer": rec.Customer,
+			"line_items": lineItemsJSON(rec),
 		}
 	}
 }
