@@ -61,6 +61,15 @@ export function createApp(service: BillingProofService, opts: AppOptions = {}): 
     });
   });
 
+  app.get("/ready", async (_req, res) => {
+    try {
+      await service.checkReady();
+      res.status(200).json({ ok: true, deploymentId: process.env.RAILWAY_DEPLOYMENT_ID });
+    } catch {
+      res.status(503).json({ ok: false });
+    }
+  });
+
   app.post("/v1/accounts", async (req, res) => {
     if (provisionToken && req.header("x-provision-token")?.trim() !== provisionToken) {
       res.status(403).json({

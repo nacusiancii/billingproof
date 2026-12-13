@@ -125,25 +125,34 @@ For custom auth or database wiring in any language, pass `--driver-cmd "<command
 
 ---
 
-## Service Layer Deployment (Render Free Web Service)
+## Deploying the API to Railway
 
-`render.yaml` configures `service/` for Render's Free Node Web Service:
+A push to `main` that changes `service/` or the deployment script deploys to `development` after tests and packaging pass.
+CI waits for the new Railway deployment ID at `/ready`, then replays the smoke account's original one-cent run.
+PRs, CLI-only changes and release drafts skip deployment.
 
-- Root directory: `service`
-- Build command: `npm ci --include=dev && npm run build`
-- Start command: `npm start`
-- Health check: `GET /health`
-- Required environment variables:
-  - `DATABASE_URL` (Postgres connection string, including TLS settings for Neon)
-  - `STRIPE_SECRET_KEY` (must be `sk_test_...` or `rk_test_...`; live keys are rejected)
-  - `PUBLIC_URL` (e.g. `https://billingproof-service.onrender.com`; falls back to `RENDER_EXTERNAL_URL`)
-- Optional environment variables:
-  - `ACCOUNT_RATE_LIMIT_PER_HOUR` (default `20` per IP; set `0` to disable)
-  - `BILLINGPROOF_PROVISION_TOKEN` (if set, `POST /v1/accounts` requires matching `X-Provision-Token` header)
+### One-time environment setup
 
-Set `DATABASE_URL` in Render **before deploying**. This release starts with an empty database and does not import the old `DATA_FILE`. If you need existing accounts, keep the old service running and arrange an export before switching.
+1. Create an empty `billingproof-service` with root `/service`, Railpack, one Singapore replica and no connected repository.
+   Set the start command to `node dist/server.js`, HTTP health check to `/ready` (120 seconds) and restart on failure (3 retries).
+2. Generate a domain. Set `PUBLIC_URL` to its HTTPS origin, `NODE_ENV=production`, `RAILPACK_INSTALL_CMD=npm ci --include=dev` and `RAILWAY_DEPLOYMENT_DRAINING_SECONDS=30`.
+3. Set `DATABASE_URL` to a TLS Neon connection with permissions to create schemas and tables.
+   Set `STRIPE_SECRET_KEY` to a dedicated Stripe **test** key. The API calls this mode `LIVE_STRIPE` because it contacts Stripe. Live keys are rejected.
+   Development requires a separate `BILLINGPROOF_DB_SCHEMA` (we use `billingproof_railway_dev`) and a random `BILLINGPROOF_PROVISION_TOKEN`.
+   Keep the local simulator on the default `billingproof` schema.
+4. In GitHub, restrict the matching environment to the `main` branch.
+   Add the service origin as variable `SERVICE_URL` and an environment-scoped Railway project token as secret `RAILWAY_TOKEN`.
+5. For a new development environment, upload the repository root once with the Railway CLI.
+   Create a dedicated account with `POST /v1/accounts` and the `X-Provision-Token` header. Save its one-time key as the GitHub environment secret `BILLINGPROOF_API_KEY`.
+   Seed `POST /v1/runs` with that key in `X-API-Key` and `{"targetName":"Railway smoke","runId":"railway-smoke","transitions":1}`.
+   Use separate accounts for manual testing. The CLI accepts `BILLINGPROOF_SERVICE_URL` and `BILLINGPROOF_API_KEY` directly. Its `init` command cannot send the provisioning token.
 
-The service initializes the `billingproof` schema on startup. The database role needs permission to create a schema and tables. Missing or unreachable Postgres stops startup. Keep Stripe environments and local simulations in separate databases or Neon branches.
+### Promotion and recovery
+
+Production stays disabled until a maintainer sets up a separate Neon branch and Stripe sandbox, configures the GitHub `production` environment with a required reviewer and its own deployment credentials, then sets the repository variable `ENABLE_RAILWAY_PRODUCTION=true`.
+Approval rebuilds the same commit and runs read-only checks. A newer service change on `main` blocks stale deployments.
+To recover, roll back to the previous successful Railway deployment and verify its variables and `/ready` response.
+Neon data stays in place. Keep schema changes compatible with the previous service.
 
 Postgres stores accounts, run receipts, checkout ownership and payment status, and shared Stripe meter settings. Only the fingerprint of an API key is stored. Save the key returned at signup. Each billing change is committed with its receipt or checkout update. Stripe calls are external to that commit, so an interrupted call may require reconciliation. The account signup rate limit still lives in each server process.
 
@@ -151,8 +160,9 @@ Postgres stores accounts, run receipts, checkout ownership and payment status, a
 
 | Method | Path | Auth | Description |
 | --- | --- | --- | --- |
-| `GET` | `/health` | none | Health check & keep-warm endpoint |
-| `POST` | `/v1/accounts` | none | Provision isolated tenant (`bp_key_...`, Stripe Customer, `$5.00` Credit Grant) |
+| `GET` | `/health` | none | Process health and Stripe mode |
+| `GET` | `/ready` | none | Reads Postgres meter settings and reports the Railway deployment ID |
+| `POST` | `/v1/accounts` | `X-Provision-Token` if configured | Provision isolated tenant (`bp_key_...`, Stripe Customer, `$5.00` Credit Grant) |
 | `GET` | `/v1/budget` | `X-API-Key` | Remaining credits, compute vs. outcome spend, unique defects, breaker headroom |
 | `POST` | `/v1/runs` | `X-API-Key` | Record run, enforce breaker (`402` + Checkout URL), emit idempotent Stripe meter events |
 | `GET` | `/v1/runs` | `X-API-Key` | Latest 100 runs, newest first. All receipts are retained to recognize retries |
