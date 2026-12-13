@@ -1184,7 +1184,28 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerificationRun, error) {
 		seed = RandomSeed(100_000, 999_999)
 	}
 
-	chaos, err := RunChaosVerification(ctx, ChaosRunOptions{
+	profile := opts.Driver.Meta().Profile
+	if profile == "" {
+		profile = "subscription-metered"
+	}
+	inProfile := map[InvariantID]bool{}
+	for _, id := range ProfileInvariants(profile) {
+		inProfile[id] = true
+	}
+	for _, id := range opts.Only {
+		if !inProfile[id] {
+			return nil, fmt.Errorf("invariant %s is not part of the %s profile (valid: %s)", id, profile, InvariantIDsFor(profile))
+		}
+	}
+	run := RunChaosVerification
+	if profile == "one-time-checkout" {
+		if prov.Name() != "stripe" {
+			return nil, fmt.Errorf("the one-time-checkout profile supports only the stripe provider (got %s)", prov.Name())
+		}
+		run = RunCheckoutVerification
+	}
+
+	chaos, err := run(ctx, ChaosRunOptions{
 		Driver:   opts.Driver,
 		Provider: prov,
 		Proxy:    opts.Proxy,
@@ -1201,7 +1222,7 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerificationRun, error) {
 
 	if len(opts.Only) == 0 && chaos.Score == chaos.MaxScore {
 		hs := RandomSeed(1_000_000, 9_999_999)
-		heldOut, err := RunChaosVerification(ctx, ChaosRunOptions{
+		heldOut, err := run(ctx, ChaosRunOptions{
 			Driver:   opts.Driver,
 			Provider: prov,
 			Proxy:    opts.Proxy,
@@ -1224,17 +1245,26 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerificationRun, error) {
 		meteredTransitions = 12
 	}
 
-	var failing []InvariantResult
+	var failing, skippedInvs []InvariantResult
 	for _, inv := range chaos.Invariants {
-		if !inv.Passed {
+		switch {
+		case inv.Skipped:
+			skippedInvs = append(skippedInvs, inv)
+		case !inv.Passed:
 			failing = append(failing, inv)
 		}
+	}
+	skippedPts := 0
+	for _, inv := range skippedInvs {
+		skippedPts += inv.Weight
 	}
 
 	targetName := opts.Driver.Meta().Name
 	summaryLine := opts.SummaryHint
 	if summaryLine == "" {
-		if len(failing) == 0 {
+		if len(failing) == 0 && len(skippedInvs) > 0 {
+			summaryLine = fmt.Sprintf("%d of %d billing promises verified on %s (%d/%d); %d not configured (%d pts unverified)", len(chaos.Invariants)-len(skippedInvs), len(chaos.Invariants), targetName, chaos.Score, chaos.MaxScore, len(skippedInvs), skippedPts)
+		} else if len(failing) == 0 {
 			extra := ""
 			if heldOutPassed != nil && *heldOutPassed {
 				extra = " · held-out seed passed"
@@ -1255,6 +1285,7 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerificationRun, error) {
 		Timestamp:           time.Now().UTC().Format(time.RFC3339),
 		TargetName:          targetName,
 		Provider:            prov.Name(),
+		Profile:             profile,
 		SummaryLine:         summaryLine,
 		Seed:                seed,
 		HeldOutSeed:         heldOutSeed,
@@ -1263,6 +1294,7 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerificationRun, error) {
 		Score:               chaos.Score,
 		MaxScore:            chaos.MaxScore,
 		FailingCount:        len(failing),
+		SkippedCount:        len(skippedInvs),
 		TotalTransitions:    totalTransitions,
 		MeteredTransitions:  meteredTransitions,
 		DurationMs:          time.Since(started).Milliseconds(),
@@ -1385,9 +1417,14 @@ func replayAndShrinkWithProvider(
 
 func BuildCompactPayload(run *VerificationRun) map[string]any {
 	var failing []map[string]any
+	skippedList := []map[string]any{}
 	var worst *InvariantResult
 	for i := range run.Invariants {
 		inv := &run.Invariants[i]
+		if inv.Skipped {
+			skippedList = append(skippedList, map[string]any{"id": inv.ID, "pts": inv.Weight, "reason": inv.SkipReason, "hint": inv.FixClassHint})
+			continue
+		}
 		if inv.Passed {
 			continue
 		}
@@ -1429,6 +1466,8 @@ func BuildCompactPayload(run *VerificationRun) map[string]any {
 	nextAction := "100/100 verified (held-out seed passed). Done."
 	if worst != nil {
 		nextAction = fmt.Sprintf(`Fix %s (%s), then run billingproof_verify({ only: ["%s"] }).`, worst.ID, worst.FounderHeadline, worst.ID)
+	} else if len(skippedList) > 0 {
+		nextAction = fmt.Sprintf("Everything BillingProof could observe passed, but %d invariant(s) were not verified: %s. Follow each skipped hint, then run billingproof_verify again.", len(skippedList), skippedList[0]["reason"])
 	} else if len(run.Only) > 0 {
 		nextAction = "Targeted invariants passed. Run a full billingproof_verify without `only` for the 100/100 + held-out seed check."
 	}
@@ -1437,11 +1476,13 @@ func BuildCompactPayload(run *VerificationRun) map[string]any {
 		"run_id":          run.RunID,
 		"version":         run.Version,
 		"target":          run.TargetName,
+		"profile":         run.Profile,
 		"seed":            run.Seed,
 		"score":           run.Score,
 		"max_score":       run.MaxScore,
 		"held_out_passed": run.HeldOutPassed,
 		"failing":         failing,
+		"skipped":         skippedList,
 		"budget":          budget,
 		"next_action":     nextAction,
 	}

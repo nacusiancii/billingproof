@@ -13,7 +13,7 @@ BillingProof is **Verification as a Service**: *verify your payment integrations
 
 | Integration | Role | Status | Verification Scope |
 | --- | --- | --- | --- |
-| **Stripe** | Payment Provider | **Live** | 6 invariants (`INV-SIG`, `INV-IDEM`, `INV-MONO`, `INV-REVOKE`, `INV-OVERAGE`, `INV-COMMUTE`) + `STRIPE_API_BASE` shadow proxy |
+| **Stripe** | Payment Provider | **Live** | `subscription-metered`: 6 invariants (`INV-SIG`, `INV-IDEM`, `INV-MONO`, `INV-REVOKE`, `INV-OVERAGE`, `INV-COMMUTE`); `one-time-checkout`: 4 invariants (`INV-PRICE`, `INV-PAY-SIG`, `INV-FULFILL`, `INV-PAY-IDEM`); + `STRIPE_API_BASE` shadow proxy |
 | **Paddle (Billing v2)** | Payment Provider | **Planned (Phase 2)** | 6/6 invariant parity (`Paddle-Signature`, `transaction.completed`, `subscription.activated`/`updated`/`canceled`) + `PADDLE_API_BASE` shadow proxy |
 | **HubSpot CRM Sync** | CRM Drift Connector | **Planned (Phase 3)** | `INV-CRM-SYNC` via `HUBSPOT_API_BASE` shadow proxy (`/crm/v3/objects/{contacts,deals,subscriptions}`) — catches duplicate deals, zombie active lifecycle stages, and dropped churn syncs |
 

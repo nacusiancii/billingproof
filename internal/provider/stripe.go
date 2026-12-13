@@ -276,7 +276,8 @@ func (s *stripeProvider) ProxyHandler() proxy.RouteHandler {
 			}
 		}
 
-		return false
+		// One-time payment flows (one-time-checkout profile).
+		return proxy.StripePaymentRoutes(w, r, body, store)
 	}
 }
 

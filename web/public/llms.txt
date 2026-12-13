@@ -1,0 +1,89 @@
+# BillingProof
+
+> BillingProof attacks a running app's Stripe integration over HTTP. It sends forged and replayed webhooks and tampered checkout requests, and records what the app asks Stripe to charge. It returns a 0-100 score, the minimal failing sequence and a fix hint for each broken promise. It runs locally as one Go binary: a CLI plus an MCP server. It needs no real Stripe keys.
+
+If a user pasted this URL and asked you to verify their Stripe integration, follow these steps. You do not need to clone the repo.
+
+## 1. Install
+
+```sh
+go install github.com/nacusiancii/billingproof/cmd/billingproof@latest   # needs Go 1.24+
+# or, once a release is published:
+curl -fsSL https://github.com/nacusiancii/billingproof/releases/latest/download/install.sh | sh
+billingproof version
+```
+
+## 2. Use the CLI now; add MCP for next time
+
+If the `billingproof_*` MCP tools are not in your current session, do not stop or ask for a restart. Use the CLI. It runs the same engine:
+
+```sh
+billingproof verify --local --json --driver billingproof.driver.json --proxy-port 4299
+billingproof verify --local --json --driver billingproof.driver.json --proxy-port 4299 --only INV-PRICE
+```
+
+To get the MCP server in future sessions:
+
+```sh
+claude mcp add billingproof -- billingproof mcp --proxy-port 4299          # Claude Code
+codex mcp add billingproof -- billingproof mcp --proxy-port 4299           # Codex
+# Cursor / others: {"mcpServers":{"billingproof":{"command":"billingproof","args":["mcp","--proxy-port","4299"]}}}
+```
+
+Start the target app with `STRIPE_API_BASE=http://127.0.0.1:4299 STRIPE_SECRET_KEY=sk_test_local` so its Stripe SDK calls reach BillingProof's local shadow proxy. The proxy records invoice items, checkout sessions, payment intents and meter events. Pass `--proxy-port 4299` to `verify` to run that proxy inside the command.
+
+Stripe SDKs don't read `STRIPE_API_BASE` on their own. If the app doesn't already use it, add it in one place. stripe-node: `const u = new URL(process.env.STRIPE_API_BASE); new Stripe(key, { host: u.hostname, port: u.port, protocol: "http" })`. stripe-python: `stripe.api_base = os.environ["STRIPE_API_BASE"]`. The proxy serves create calls, retrieve calls for the sessions, invoices and payment intents it created, and empty list calls. A webhook that re-retrieves the session or invoice sees the paid state the event claims.
+
+## 3. Pick the profile that matches the app
+
+Read the app's Stripe code first, then choose:
+
+- `subscription-metered` (default): subscriptions with included credits and metered overage. Invariants: INV-SIG, INV-IDEM, INV-MONO, INV-REVOKE, INV-OVERAGE, INV-COMMUTE.
+- `one-time-checkout`: single payments, such as Stripe Checkout in `mode: "payment"`, hosted invoices or PaymentIntents. Invariants:
+  - INV-PRICE (40 pts): tampered or injected client prices are rejected or ignored.
+  - INV-PAY-SIG (15 pts): forged payment webhooks never mark an order paid.
+  - INV-FULFILL (25 pts): an order is paid only after a successful payment webhook.
+  - INV-PAY-IDEM (20 pts): a redelivered webhook fulfills the order once.
+- Neither fits, for example Stripe Connect payouts? Say BillingProof cannot score that app yet. Do not force it into a profile.
+
+An invariant the driver gives no way to observe is reported as `skipped`. It earns 0 points and is not a failure. Example: a checkout app with no webhook gets 40/100 at most. Do not call that a pass. Tell the user what is unverified and how to verify it.
+
+## 4. Write billingproof.driver.json
+
+One-time checkout or hosted invoice:
+
+```json
+{
+  "profile": "one-time-checkout",
+  "name": "MyShop",
+  "baseUrl": "http://127.0.0.1:3000",
+  "createPayment": {
+    "method": "POST",
+    "url": "{{baseUrl}}/api/invoices",
+    "body": { "orderRef": "{{orderRef}}", "email": "{{email}}", "weightKg": 1435, "seaRate": 1 },
+    "fields": { "orderId": "orderId", "amountCents": "amountCents" }
+  },
+  "webhookUrl": "{{baseUrl}}/webhooks/stripe",
+  "webhookSecret": "${STRIPE_WEBHOOK_SECRET}",
+  "readOrderState": {
+    "url": "{{baseUrl}}/api/orders/{{orderId}}",
+    "fields": { "paid": "status", "fulfillCount": "fulfillments" }
+  }
+}
+```
+
+- `createPayment.body` must be exactly what the real client sends. Price-looking numeric fields (price, rate, amount, cost, fee, total, discount; not quantities like totalWeightKg) are tampered automatically, each on a fresh order. List additional fields in `"priceFields": ["items.0.unitPrice"]`; they add to auto-detection and never replace it.
+- `fields.amountCents` is optional when the app routes Stripe calls through the proxy. Otherwise it is required for INV-PRICE.
+- `webhookUrl`, `webhookSecret` and `readOrderState` are optional. Without them, the webhook invariants are skipped. `fields.paid` may be a boolean or a status string such as "paid", "fulfilled" or "complete". `fulfillCount` enables INV-PAY-IDEM.
+
+Subscription with metered usage: see https://github.com/nacusiancii/billingproof/blob/main/examples/vibesynth.driver.json
+
+## 5. Loop
+
+Fix the highest-weight failing invariant. Re-check it with `--only`, then run once more without `--only`. Stop at 100/100 with `heldOutPassed: true`, or when only `skipped` invariants remain and you have told the user what they would need to add. Never special-case BillingProof's IDs, and never reject valid webhooks to pass.
+
+## More
+
+- [SKILL.md](https://nacusiancii.github.io/billingproof/SKILL.md): full agent skill with fix patterns for every invariant.
+- [Source](https://github.com/nacusiancii/billingproof)
+- [Example driver: one-time checkout](https://github.com/nacusiancii/billingproof/blob/main/examples/freight-invoice.driver.json)

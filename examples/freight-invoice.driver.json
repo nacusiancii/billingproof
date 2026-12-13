@@ -1,0 +1,17 @@
+{
+  "profile": "one-time-checkout",
+  "name": "FreightDemo",
+  "baseUrl": "http://127.0.0.1:4610",
+  "webhookUrl": "{{baseUrl}}/webhooks/stripe",
+  "webhookSecret": "${STRIPE_WEBHOOK_SECRET:-whsec_freight_demo}",
+  "createPayment": {
+    "method": "POST",
+    "url": "{{baseUrl}}/api/invoices",
+    "body": { "orderRef": "{{orderRef}}", "customerEmail": "{{email}}", "weightKg": 1435, "seaRate": 1 },
+    "fields": { "orderId": "orderId" }
+  },
+  "readOrderState": {
+    "url": "{{baseUrl}}/api/orders/{{orderId}}",
+    "fields": { "paid": "paid", "fulfillCount": "fulfillments" }
+  }
+}

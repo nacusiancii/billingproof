@@ -26,6 +26,7 @@ type ConsumeOutcome struct {
 }
 
 type Metadata struct {
+	Profile                 string `json:"profile,omitempty"`
 	Name                    string `json:"name"`
 	Provider                string `json:"provider,omitempty"`
 	WebhookURL              string `json:"webhookUrl"`
@@ -70,14 +71,19 @@ func Load(ctx context.Context, opts LoadOptions) (Driver, error) {
 	if opts.DriverPath == "" {
 		return nil, fmt.Errorf("either --driver <path> or --driver-cmd <cmd> is required")
 	}
-	jd, err := LoadJSONDriver(opts.DriverPath, opts.TargetURL, opts.WebhookSecret)
+	drv, err := LoadDriverFile(opts.DriverPath, opts.TargetURL, opts.WebhookSecret)
 	if err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(opts.Provider) != "" {
-		jd.meta.Provider = normalizeProvider(opts.Provider)
+		switch d := drv.(type) {
+		case *JSONDriver:
+			d.meta.Provider = normalizeProvider(opts.Provider)
+		case *CheckoutJSONDriver:
+			d.meta.Provider = normalizeProvider(opts.Provider)
+		}
 	}
-	return jd, nil
+	return drv, nil
 }
 
 func normalizeProvider(name string) string {

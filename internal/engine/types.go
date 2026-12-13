@@ -1,6 +1,10 @@
 package engine
 
-import "github.com/nacusiancii/billingproof/internal/provider"
+import (
+	"strings"
+
+	"github.com/nacusiancii/billingproof/internal/provider"
+)
 
 type InvariantID string
 
@@ -11,6 +15,12 @@ const (
 	InvRevoke  InvariantID = "INV-REVOKE"
 	InvOverage InvariantID = "INV-OVERAGE"
 	InvCommute InvariantID = "INV-COMMUTE"
+
+	// one-time-checkout profile
+	InvPrice   InvariantID = "INV-PRICE"
+	InvPaySig  InvariantID = "INV-PAY-SIG"
+	InvFulfill InvariantID = "INV-FULFILL"
+	InvPayIdem InvariantID = "INV-PAY-IDEM"
 )
 
 var AllInvariants = []InvariantID{
@@ -22,6 +32,33 @@ var AllInvariants = []InvariantID{
 	InvCommute,
 }
 
+// CheckoutInvariants is the one-time-checkout profile (hosted invoices,
+// Stripe Checkout in payment mode, PaymentIntents).
+var CheckoutInvariants = []InvariantID{
+	InvPrice,
+	InvPaySig,
+	InvFulfill,
+	InvPayIdem,
+}
+
+// ProfileInvariants returns the invariants a driver profile is scored on.
+func ProfileInvariants(profile string) []InvariantID {
+	if profile == "one-time-checkout" {
+		return CheckoutInvariants
+	}
+	return AllInvariants
+}
+
+// InvariantIDsFor lists a profile's invariant IDs for help and error text.
+func InvariantIDsFor(profile string) string {
+	ids := ProfileInvariants(profile)
+	parts := make([]string, len(ids))
+	for i, id := range ids {
+		parts[i] = string(id)
+	}
+	return strings.Join(parts, ", ")
+}
+
 var InvariantWeights = map[InvariantID]int{
 	InvSig:     10,
 	InvIdem:    20,
@@ -29,6 +66,11 @@ var InvariantWeights = map[InvariantID]int{
 	InvRevoke:  15,
 	InvOverage: 20,
 	InvCommute: 15,
+
+	InvPrice:   40,
+	InvPaySig:  15,
+	InvFulfill: 25,
+	InvPayIdem: 20,
 }
 
 func IsValidInvariant(id InvariantID) bool {
@@ -43,6 +85,8 @@ const (
 	StepSetOnDemand        StepKind = "set_on_demand"
 	StepGenerate           StepKind = "generate"
 	StepGenerateConcurrent StepKind = "generate_concurrent"
+	StepCreatePayment      StepKind = "create_payment"
+	StepReadOrder          StepKind = "read_order"
 )
 
 type ChaosStep struct {
@@ -100,6 +144,8 @@ type InvariantResult struct {
 	Weight                      int                `json:"weight"`
 	EarnedPoints                int                `json:"earnedPoints"`
 	Passed                      bool               `json:"passed"`
+	Skipped                     bool               `json:"skipped,omitempty"`
+	SkipReason                  string             `json:"skipReason,omitempty"`
 	LivenessPassed              bool               `json:"livenessPassed"`
 	FounderHeadline             string             `json:"founderHeadline"`
 	FounderDetail               string             `json:"founderDetail"`
@@ -137,6 +183,7 @@ type VerificationRun struct {
 	Timestamp           string               `json:"timestamp"`
 	TargetName          string               `json:"targetName"`
 	Provider            string               `json:"provider,omitempty"`
+	Profile             string               `json:"profile,omitempty"`
 	SummaryLine         string               `json:"summaryLine"`
 	Seed                uint32               `json:"seed"`
 	HeldOutSeed         *uint32              `json:"heldOutSeed,omitempty"`
@@ -145,6 +192,7 @@ type VerificationRun struct {
 	Score               int                  `json:"score"`
 	MaxScore            int                  `json:"maxScore"`
 	FailingCount        int                  `json:"failingCount"`
+	SkippedCount        int                  `json:"skippedCount,omitempty"`
 	TotalTransitions    int                  `json:"totalTransitions"`
 	MeteredTransitions  int                  `json:"meteredTransitions"`
 	DurationMs          int64                `json:"durationMs"`

@@ -189,14 +189,17 @@ func (s *Server) handleRequest(ctx context.Context, req rpcRequest) rpcResponse 
 }
 
 func (s *Server) listTools() []toolDefinition {
-	invEnum := []string{"INV-SIG", "INV-IDEM", "INV-MONO", "INV-REVOKE", "INV-OVERAGE", "INV-COMMUTE"}
+	var invEnum []string
+	for _, id := range append(append([]engine.InvariantID{}, engine.AllInvariants...), engine.CheckoutInvariants...) {
+		invEnum = append(invEnum, string(id))
+	}
 	eventEnum := provider.AllReplayEventNames()
 	providerEnum := provider.Names()
 
 	return []toolDefinition{
 		{
 			Name:        "billingproof_verify",
-			Description: "Run BillingProof's black-box HTTP billing chaos oracle and ddmin trace shrinker against an already-running target app via its billingproof.driver.json or --driver-cmd adapter. Returns 0-100 score, minimal failing sequences, fix hints, and budget status.",
+			Description: "Run BillingProof's black-box HTTP billing chaos oracle and ddmin trace shrinker against an already-running target app via its billingproof.driver.json or --driver-cmd adapter. Supports two driver profiles: subscription-metered (default; subscriptions, credits, metered overage) and one-time-checkout (Stripe Checkout payment mode, hosted invoices, PaymentIntents; set \"profile\": \"one-time-checkout\" in the driver). Returns 0-100 score, minimal failing sequences, skipped (not verifiable) invariants, fix hints, and budget status.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -208,7 +211,7 @@ func (s *Server) listTools() []toolDefinition {
 					"only": map[string]any{
 						"type":        "array",
 						"items":       map[string]any{"type": "string", "enum": invEnum},
-						"description": "Optional subset of invariants to fast-loop cheaply on (omit for full 0-100 + held-out seed check)",
+						"description": "Optional subset of invariants to fast-loop cheaply on (omit for full 0-100 + held-out seed check). Use IDs from the driver's profile: subscription-metered (default) = INV-SIG..INV-COMMUTE; one-time-checkout = INV-PRICE, INV-PAY-SIG, INV-FULFILL, INV-PAY-IDEM.",
 					},
 					"seed":        map[string]any{"type": "integer", "description": "Optional deterministic PRNG seed"},
 					"summaryHint": map[string]any{"type": "string", "description": "Optional one-line note describing what changed before this run"},
@@ -401,7 +404,7 @@ func (s *Server) toolVerify(ctx context.Context, rawArgs json.RawMessage) map[st
 
 	var failingIDs []string
 	for _, inv := range run.Invariants {
-		if !inv.Passed {
+		if !inv.Passed && !inv.Skipped {
 			failingIDs = append(failingIDs, string(inv.ID))
 		}
 	}

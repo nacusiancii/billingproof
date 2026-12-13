@@ -25,9 +25,9 @@ export const INTEGRATIONS: IntegrationSpec[] = [
     status: "live",
     shortStatus: "Live",
     statusLabel: "Live",
-    coverage: "6 invariants · 100 pts",
+    coverage: "Subscriptions (6) + one-time checkout (4) · 100 pts",
     summary:
-      "Full chaos verification for Stripe webhooks, credit grants, revocation, atomic metered overages, and out-of-order convergence.",
+      "Full chaos verification for Stripe webhooks, credit grants, revocation, atomic metered overages, and out-of-order convergence, plus a one-time-checkout profile for hosted invoices and Checkout payments (client price tampering, webhook-gated fulfillment, replay idempotency).",
     proxyEnv: "STRIPE_API_BASE=http://127.0.0.1:4299",
     signatureOrProtocol: "Stripe-Signature (t=...,v1=HMAC-SHA256)",
     events: [
