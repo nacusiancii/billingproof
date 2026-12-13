@@ -1,7 +1,3 @@
-# Render Free Web Service blueprint.
-# Note: Render Free tier uses an ephemeral /tmp filesystem (state resets on
-# sleep/restart/redeploy). Attach a persistent disk or database for durable
-# multi-tenant state in production.
 services:
   - type: web
     name: billingproof-service
@@ -18,5 +14,5 @@ services:
         sync: false
       - key: PUBLIC_URL
         sync: false
-      - key: DATA_FILE
-        value: /tmp/billingproof-service-state.json
+      - key: DATABASE_URL
+        sync: false

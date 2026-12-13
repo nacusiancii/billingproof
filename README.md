@@ -122,12 +122,18 @@ For custom auth or database wiring in any language, pass `--driver-cmd "<command
 - Start command: `npm start`
 - Health check: `GET /health`
 - Required environment variables:
+  - `DATABASE_URL` (Postgres connection string, including TLS settings for Neon)
   - `STRIPE_SECRET_KEY` (must be `sk_test_...` or `rk_test_...`; live keys are rejected)
   - `PUBLIC_URL` (e.g. `https://billingproof-service.onrender.com`; falls back to `RENDER_EXTERNAL_URL`)
 - Optional environment variables:
   - `ACCOUNT_RATE_LIMIT_PER_HOUR` (default `20` per IP; set `0` to disable)
   - `BILLINGPROOF_PROVISION_TOKEN` (if set, `POST /v1/accounts` requires matching `X-Provision-Token` header)
-- Persistence note: Render's Free tier uses an ephemeral `/tmp` filesystem whose state resets on sleep/restart/redeploy. Mount a persistent disk or external store for durable multi-tenant state.
+
+Set `DATABASE_URL` in Render **before deploying**. This release starts with an empty database and does not import the old `DATA_FILE`. If you need existing accounts, keep the old service running and arrange an export before switching.
+
+The service initializes the `billingproof` schema on startup. The database role needs permission to create a schema and tables. Missing or unreachable Postgres stops startup. Keep Stripe environments and local simulations in separate databases or Neon branches.
+
+Postgres stores accounts, run receipts, checkout ownership and payment status, and shared Stripe meter settings. Only the fingerprint of an API key is stored. Save the key returned at signup. Each billing change is committed with its receipt or checkout update. Stripe calls are external to that commit, so an interrupted call may require reconciliation. The account signup rate limit still lives in each server process.
 
 ### Service Endpoints
 
@@ -137,7 +143,7 @@ For custom auth or database wiring in any language, pass `--driver-cmd "<command
 | `POST` | `/v1/accounts` | none | Provision isolated tenant (`bp_key_...`, Stripe Customer, `$5.00` Credit Grant) |
 | `GET` | `/v1/budget` | `X-API-Key` | Remaining credits, compute vs. outcome spend, unique defects, breaker headroom |
 | `POST` | `/v1/runs` | `X-API-Key` | Record run, enforce breaker (`402` + Checkout URL), emit idempotent Stripe meter events |
-| `GET` | `/v1/runs` | `X-API-Key` | Tenant run history JSON |
+| `GET` | `/v1/runs` | `X-API-Key` | Latest 100 runs, newest first. All receipts are retained to recognize retries |
 | `POST` | `/v1/topup` | `X-API-Key` | Create Stripe Checkout `$10` top-up session |
 | `POST` | `/v1/topup/confirm` | `X-API-Key` | Verify `payment_status === "paid"` and credit `+$10.00` / `+100` transitions (`409` on replay/unpaid) |
 | `GET` | `/topup/success` | session | Stripe Checkout success redirect handler (same idempotent `paid` verification) |
@@ -158,6 +164,14 @@ For custom auth or database wiring in any language, pass `--driver-cmd "<command
 ---
 
 ## Development & Cross-Compilation
+
+The Go CLI's `--local` mode works offline. The service and its tests require Postgres.
+For local development, copy `service/.env.example` to `service/.env` and set `DATABASE_URL`.
+Leave the Stripe key empty for simulated billing. From `service/`, run `npm ci --include=dev` and `npm run dev`.
+
+Export `TEST_DATABASE_URL` pointing to a separate test database before running `make test` or `npm test`.
+Tests create and remove their own randomly named schemas and never default to `DATABASE_URL`.
+CI provides Postgres automatically.
 
 ```bash
 make test              # Go unit tests (-race) + TypeScript Service Layer tests
