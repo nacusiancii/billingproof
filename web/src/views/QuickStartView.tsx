@@ -21,6 +21,7 @@ export function QuickStartView({
 }) {
   const [installTab, setInstallTab] = useState<"unix" | "source" | "windows">("unix");
   const [runTab, setRunTab] = useState<"local" | "hosted">("local");
+  const [step3Tab, setStep3Tab] = useState<"agent" | "manual">("agent");
   const [driverTab, setDriverTab] = useState<"simple" | "tiered" | "subprocess">("simple");
   const [targetUrl, setTargetUrl] = useState("http://127.0.0.1:4200");
   const [selectedInv, setSelectedInv] = useState<InvariantId | null>(null);
@@ -38,6 +39,8 @@ export function QuickStartView({
       : `export BILLINGPROOF_SERVICE_URL="${serviceUrl}"\nexport BILLINGPROOF_API_KEY="bp_key_..."\nbillingproof verify --driver billingproof.driver.json --target-url ${targetUrl} --proxy-port 4299`;
 
   const mcpSnippet = `{\n  "mcpServers": {\n    "billingproof": { "command": "billingproof", "args": ["mcp"] }\n  }\n}`;
+
+  const agentPromptSnippet = `Verify my Stripe billing at ${targetUrl} using BillingProof.\nCreate billingproof.driver.json if missing, fix failing invariants, and stop only at 100/100 with held_out_passed: true.`;
 
   const driverSnippet =
     driverTab === "simple"
@@ -203,7 +206,7 @@ export function QuickStartView({
         <CodeBlock code={mcpSnippet} label="mcp.json" />
       </section>
 
-      {/* Step 3: Driver */}
+      {/* Step 3: Ask your agent to verify (+ optional manual driver) */}
       <section style={{ display: "flex", flexDirection: "column", gap: 10 }}>
         <div
           style={{
@@ -219,33 +222,60 @@ export function QuickStartView({
               3
             </span>
             <h2 className="card-title" style={{ fontSize: 15 }}>
-              Driver
+              Ask your agent to verify
             </h2>
           </div>
-          <div className="segmented" role="group" aria-label="Driver format">
+          <div className="segmented" role="group" aria-label="Verification workflow">
             {(
               [
-                ["simple", "JSON"],
-                ["tiered", "Tiered"],
-                ["subprocess", "--driver-cmd"],
+                ["agent", "Agent Prompt"],
+                ["manual", "Manual Setup"],
               ] as const
             ).map(([key, label]) => (
               <button
                 key={key}
                 type="button"
-                aria-pressed={driverTab === key}
-                className={`segmented-btn ${driverTab === key ? "active" : ""}`}
-                onClick={() => setDriverTab(key)}
+                aria-pressed={step3Tab === key}
+                className={`segmented-btn ${step3Tab === key ? "active" : ""}`}
+                onClick={() => setStep3Tab(key)}
               >
                 {label}
               </button>
             ))}
           </div>
         </div>
-        <CodeBlock
-          code={driverSnippet}
-          label={driverTab === "subprocess" ? "stdin / stdout" : "billingproof.driver.json"}
-        />
+
+        {step3Tab === "agent" ? (
+          <CodeBlock code={agentPromptSnippet} label="prompt" />
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <div style={{ display: "flex", justifyContent: "flex-end" }}>
+              <div className="segmented" role="group" aria-label="Driver format">
+                {(
+                  [
+                    ["simple", "JSON"],
+                    ["tiered", "Tiered"],
+                    ["subprocess", "--driver-cmd"],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-pressed={driverTab === key}
+                    className={`segmented-btn ${driverTab === key ? "active" : ""}`}
+                    onClick={() => setDriverTab(key)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <CodeBlock
+              code={driverSnippet}
+              label={driverTab === "subprocess" ? "stdin / stdout" : "billingproof.driver.json"}
+            />
+          </div>
+        )}
       </section>
 
       {/* Compact Invariant Pills */}
