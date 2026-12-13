@@ -7,9 +7,8 @@ If a user pasted this URL and asked you to verify their Stripe integration, foll
 ## 1. Install
 
 ```sh
-go install github.com/nacusiancii/billingproof/cmd/billingproof@latest   # needs Go 1.24+
-# or, once a release is published:
-curl -fsSL https://github.com/nacusiancii/billingproof/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/nacusiancii/billingproof/releases/latest/download/install.sh | sh   # macOS & Linux, installs to ~/.local/bin
+# Windows, or to build from source: go install github.com/nacusiancii/billingproof/cmd/billingproof@latest
 billingproof version
 ```
 

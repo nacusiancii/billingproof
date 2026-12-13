@@ -40,7 +40,7 @@ export function clearSession(): Session {
   return saveSession({ name: "", apiKey: "" });
 }
 
-export const INSTALL_URL = "https://raw.githubusercontent.com/nacusiancii/billingproof/main/install.sh";
+export const INSTALL_URL = "https://github.com/nacusiancii/billingproof/releases/latest/download/install.sh";
 
 /** Single-quote a value for POSIX sh. */
 function shq(v: string): string {

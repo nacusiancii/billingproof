@@ -96,7 +96,7 @@ export function TryView({
                   </div>
                 </div>
                 <p className="try-hint">
-                  macOS &amp; Linux. {session.apiKey ? "API key included when copied. Needs Go 1.24+ until the first release." : "Needs Go 1.24+ until the first release. Runs offline with --local."}
+                  macOS &amp; Linux. {session.apiKey ? "API key included when copied." : "Runs offline with --local."}
                 </p>
               </div>
             )}
