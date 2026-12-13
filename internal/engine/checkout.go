@@ -34,13 +34,16 @@ import (
 var injectedPriceKeys = []string{"amount", "unitAmount", "unit_amount", "price", "total"}
 
 type checkoutOrder struct {
-	Status   int
-	OrderID  string
-	Charged  *int64 // cents the app asked Stripe to charge (proxy), else its response
-	Catalog  string // catalog prices the proxy can't price, as sorted "price_x*qty"
-	Source   string // "stripe" or "response"
-	Payment  *proxy.RecordedPayment
-	StripeID string
+	Status  int
+	OrderID string
+	Charged *int64 // cents the app asked Stripe to charge (proxy), else its response
+	Catalog string // catalog prices the proxy can't price, as sorted "price_x*qty"
+	Source  string // "stripe" or "response"
+	// ProxyRead: the proxy was read before and after the call, so an empty
+	// window really means the app made no Stripe call.
+	ProxyRead bool
+	Payment   *proxy.RecordedPayment
+	StripeID  string
 }
 
 type checkoutRunner struct {
@@ -69,7 +72,8 @@ func (r *checkoutRunner) create(req driver.PaymentRequest) (checkoutOrder, error
 	order := checkoutOrder{Status: out.StatusCode, OrderID: out.OrderID, StripeID: out.StripeID}
 	all := r.payments()
 	// A nil list means the proxy could not be read; never guess a window then.
-	if beforeList != nil && all != nil && len(beforeList) <= len(all) {
+	order.ProxyRead = beforeList != nil && all != nil
+	if order.ProxyRead && len(beforeList) <= len(all) {
 		window := all[len(beforeList):]
 		if len(window) > 0 {
 			var sum int64
@@ -414,11 +418,15 @@ func (r *checkoutRunner) invPrice() (InvariantResult, error) {
 		case strings.Contains(low, "discount") || strings.Contains(low, "coupon"):
 			// One out-of-range value, plus one a range validator accepts
 			// (90% as a fraction or as a percent).
-			inRange := float64(90)
-			if f > 0 && f < 1 {
-				inRange = 0.9
+			// An honest 0 could be a fraction or a percent: try both.
+			switch {
+			case f > 0 && f < 1:
+				tampers = append(tampers, tamper{p, f*10 + 100}, tamper{p, 0.9})
+			case f == 0:
+				tampers = append(tampers, tamper{p, f*10 + 100}, tamper{p, float64(90)}, tamper{p, 0.9})
+			default:
+				tampers = append(tampers, tamper{p, f*10 + 100}, tamper{p, float64(90)})
 			}
-			tampers = append(tampers, tamper{p, f*10 + 100}, tamper{p, inRange})
 		case f == 0:
 			tampers = append(tampers, tamper{p, float64(1)})
 		case f == 1:
@@ -453,7 +461,7 @@ func (r *checkoutRunner) invPrice() (InvariantResult, error) {
 		if err != nil {
 			return InvariantResult{}, err
 		}
-		if honest.Source == "stripe" && o.Source != "stripe" {
+		if honest.Source == "stripe" && o.Source != "stripe" && o.ProxyRead {
 			// The honest order reached Stripe but this one didn't; an amount
 			// in the app's own response doesn't make it charged.
 			o.Charged, o.Catalog = nil, ""

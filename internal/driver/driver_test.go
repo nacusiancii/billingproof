@@ -277,7 +277,7 @@ func TestLooksLikePrice(t *testing.T) {
 		"seaRate": true, "seaRatePerKg": true, "unit_amount": true, "unitAmount": true, "priceCents": true,
 		"shippingFee": true, "discount": true, "discountPercent": true, "couponCode": true, "total": true, "subtotal": true,
 		"totalWeightKg": false, "squareFeet": false, "weightKg": false, "itemCount": false, "quantity": false, "totalItems": false,
-		"URLRate": true,
+		"URLRate": true, "unitprice": true, "totalamount": true, "amountcents": true, "accurate": false, "coffee": false,
 	}
 	for k, want := range cases {
 		if got := looksLikePrice(k); got != want {

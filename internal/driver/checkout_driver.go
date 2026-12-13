@@ -265,6 +265,17 @@ func keyWords(key string) []string {
 	return out
 }
 
+// gluedPriceWord catches run-together lowercase keys such as "unitprice" or
+// "totalamount". fee and rate are left out ("coffee", "accurate").
+func gluedPriceWord(w string) bool {
+	for _, stem := range []string{"price", "amount", "cost", "discount"} {
+		if len(w) > len(stem) && (strings.HasPrefix(w, stem) || strings.HasSuffix(w, stem)) {
+			return true
+		}
+	}
+	return false
+}
+
 // looksLikePrice: any price word; or a total/subtotal that isn't a quantity
 // (totalWeightKg is a quantity).
 func looksLikePrice(key string) bool {
@@ -272,6 +283,8 @@ func looksLikePrice(key string) bool {
 	for _, w := range keyWords(key) {
 		switch {
 		case priceWords[w]:
+			return true
+		case gluedPriceWord(w):
 			return true
 		case weakWords[w]:
 			weak = true

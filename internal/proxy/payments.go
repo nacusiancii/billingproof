@@ -301,7 +301,10 @@ func (p *Store) handlePayments(w http.ResponseWriter, r *http.Request, rawBody s
 	case path == "/v1/invoices":
 		id := nextPaymentID("in")
 		rec := RecordedPayment{Kind: "invoice", ID: id, Currency: currency, Customer: vals.Get("customer"), Metadata: metadataOf(vals, "")}
-		p.attachPendingItems(rec.Customer, id)
+		// Since API 2022-08-01 Stripe leaves pending items off unless asked.
+		if vals.Get("pending_invoice_items_behavior") == "include" {
+			p.attachPendingItems(rec.Customer, id)
+		}
 		p.recordPayment(rec)
 		obj := p.paymentJSON(rec)
 		obj["status"] = "draft"

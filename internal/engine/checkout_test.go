@@ -102,7 +102,8 @@ func startFreightApp(t *testing.T, stripeBase string, bugs freightBugs) *httptes
 				mu.Lock()
 				orders[in.OrderRef] = &freightOrder{Paid: true}
 				mu.Unlock()
-				_ = json.NewEncoder(w).Encode(map[string]any{"orderId": in.OrderRef})
+				// Reports the list price, though nothing was charged.
+				_ = json.NewEncoder(w).Encode(map[string]any{"orderId": in.OrderRef, "amountCents": int(in.WeightKg) * serverSeaRateCents})
 				return
 			}
 			var stripeID string
@@ -123,10 +124,12 @@ func startFreightApp(t *testing.T, stripeBase string, bugs freightBugs) *httptes
 				stripeID, _ = cs["id"].(string)
 			} else {
 				cust := "cus_" + in.OrderRef
+				invForm := url.Values{"customer": {cust}, "metadata[orderId]": {in.OrderRef}}
 				if bugs.pendingItems {
 					stripe("/v1/invoiceitems", url.Values{"customer": {cust}, "amount": {fmt.Sprint(amount)}, "currency": {"usd"}})
+					invForm.Set("pending_invoice_items_behavior", "include")
 				}
-				inv := stripe("/v1/invoices", url.Values{"customer": {cust}, "metadata[orderId]": {in.OrderRef}})
+				inv := stripe("/v1/invoices", invForm)
 				invID, _ := inv["id"].(string)
 				if !bugs.pendingItems {
 					stripe("/v1/invoiceitems", url.Values{"customer": {cust}, "invoice": {invID}, "amount": {fmt.Sprint(amount)}, "currency": {"usd"}})
@@ -425,5 +428,29 @@ func TestCheckoutCorrectPatternsScore100(t *testing.T) {
 			}
 			t.Fatalf("%+v: expected 100, got %d", bugs, run.Score)
 		}
+	}
+}
+
+func TestCheckoutResponseAmountDoesNotMaskSkippedStripeCall(t *testing.T) {
+	sp := proxy.New(provider.Default().ProxyHandler())
+	stripeBase, err := sp.Start(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sp.Stop(context.Background()) }()
+	app := startFreightApp(t, stripeBase, freightBugs{trustClientRate: true, freeIfNonPositive: true})
+	defer app.Close()
+	cfg := freightDriverConfig(app.URL, false)
+	cfg.CreatePayment.Fields["amountCents"] = "amountCents"
+	drv, err := driver.NewCheckoutDriver(cfg, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := Verify(context.Background(), VerifyOptions{Driver: drv, Proxy: sp, Seed: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := invByID(run, InvPrice); p.Passed || !strings.Contains(p.Observed, "charged nothing") {
+		t.Fatalf("free order hidden by response amountCents: %+v", p)
 	}
 }
