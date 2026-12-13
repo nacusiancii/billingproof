@@ -60,6 +60,7 @@ const WORDS = ["agent", "billing", "webhooks", "LLM"];
 function Rotator() {
   const [i, setI] = useState(0);
   useEffect(() => {
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
     const id = window.setInterval(() => setI((n) => (n + 1) % WORDS.length), 2400);
     return () => window.clearInterval(id);
   }, []);
@@ -115,11 +116,12 @@ export function LandingView({ session, onNavigate }: { session: Session; onNavig
             <span className="eyebrow-dot" /> Verification as a Service · CLI + MCP
           </span>
           <h1 className="lp-hero-title" data-reveal style={{ transitionDelay: "60ms" }}>
-            Give your <Rotator />
-            <br />a hill to climb.
+            Give your
+            <Rotator />
+            a hill to climb.
           </h1>
           <p className="lp-hero-sub" data-reveal style={{ transitionDelay: "120ms" }}>
-            Attack your Stripe billing against 6&nbsp;invariants. Score&nbsp;0–100.
+            Attack your Stripe billing against 10&nbsp;invariants. Score&nbsp;0–100.
             <br />
             $0.50 per unique bug. $0.01 per transition. $5&nbsp;free.
           </p>
@@ -143,10 +145,10 @@ export function LandingView({ session, onNavigate }: { session: Session; onNavig
       <section className="bento" aria-label="Why BillingProof">
         <Spot className="b-vaas">
           <ShieldCheck className="b-icon" size={20} />
-          <h2>6 billing invariants</h2>
-          <p>Duplicate webhooks, late events, forged signatures, overage. Deterministic seeds.</p>
+          <h2>10 billing invariants</h2>
+          <p>Subscriptions and one-time checkout. Duplicate webhooks, late events, forged signatures, tampered prices.</p>
           <div className="chips mono">
-            {["SIG", "IDEM", "MONO", "REVOKE", "OVERAGE", "COMMUTE"].map((c, i) => (
+            {["SIG", "IDEM", "MONO", "REVOKE", "OVERAGE", "COMMUTE", "PRICE", "PAY-SIG", "FULFILL", "PAY-IDEM"].map((c, i) => (
               <span key={c} style={{ animationDelay: `${i * 90}ms` }}>
                 {c}
               </span>
@@ -181,7 +183,7 @@ export function LandingView({ session, onNavigate }: { session: Session; onNavig
           <ul className="prov">
             <li>
               <span className="prov-name">Stripe</span>
-              <span className="pill pill-live">Live</span>
+              <span className="pill pill-live">Supported</span>
             </li>
             <li>
               <span className="prov-name">Paddle</span>
@@ -201,8 +203,8 @@ export function LandingView({ session, onNavigate }: { session: Session; onNavig
           <h2>Add the MCP server.</h2>
         </div>
         <div className="agent-cmd">
-          <code className="mono">claude mcp add billingproof -- billingproof mcp</code>
-          <CopyButton text="claude mcp add billingproof -- billingproof mcp" />
+          <code className="mono">claude mcp add billingproof -- billingproof mcp --proxy-port 4299</code>
+          <CopyButton text="claude mcp add billingproof -- billingproof mcp --proxy-port 4299" />
         </div>
       </section>
 

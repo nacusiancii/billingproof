@@ -9,12 +9,13 @@ import {
 import { INTEGRATIONS, type IntegrationSpec } from "../lib/providers";
 import type { InvariantId, ViewRoute } from "../lib/types";
 import { Badge, CodeBlock, CopyButton } from "../components/Primitives";
+import { INSTALL_URL } from "../lib/session";
 
 const REPO = "https://github.com/nacusiancii/billingproof";
 const PROXY_PORT = 4299;
 
 const INSTALL_SNIPPETS = {
-  unix: `curl -fsSL ${REPO}/releases/latest/download/install.sh | sh`,
+  unix: `curl -fsSL ${INSTALL_URL} | sh`,
   source: `git clone ${REPO}.git && cd billingproof && \\\n  make build && install -m 755 bin/billingproof ~/.local/bin/billingproof`,
   windows: `# Download billingproof-windows-amd64.exe from Releases:\n# ${REPO}/releases/latest\n.\\billingproof-windows-amd64.exe version`,
 } as const;
