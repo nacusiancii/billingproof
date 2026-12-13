@@ -1,10 +1,12 @@
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   ChevronDown,
   ChevronRight,
   CreditCard,
   ExternalLink,
+  Eye,
+  EyeOff,
   FlaskConical,
   KeyRound,
   RefreshCw,
@@ -27,6 +29,7 @@ import {
   IdChip,
   formatCents,
   formatRelativeTime,
+  isSafeHttpUrl,
 } from "../components/Primitives";
 
 export function DashboardView({
@@ -42,12 +45,13 @@ export function DashboardView({
   onDemoTopUp: () => void;
   onNavigate: (route: ViewRoute) => void;
 }) {
-  const [apiKey, setApiKey] = useState<string>(() => localStorage.getItem("bp_api_key") || "");
+  const [apiKey, setApiKey] = useState<string>(() => sessionStorage.getItem("bp_api_key") || "");
   const [mode, setMode] = useState<"demo" | "live">(() =>
-    localStorage.getItem("bp_api_key") ? "live" : "demo"
+    sessionStorage.getItem("bp_api_key") ? "live" : "demo"
   );
 
   const [showConnect, setShowConnect] = useState(false);
+  const [showKey, setShowKey] = useState(false);
   const [keyDraft, setKeyDraft] = useState(apiKey);
   const [urlDraft, setUrlDraft] = useState(serviceUrl);
   const [teamName, setTeamName] = useState("");
@@ -70,28 +74,36 @@ export function DashboardView({
   const [expandedRunId, setExpandedRunId] = useState<string | null>(null);
   const [filterMode, setFilterMode] = useState<"all" | "failing" | "passing">("all");
   const [activeLedgerTab, setActiveLedgerTab] = useState<"runs" | "meters">("runs");
+  const requestSeqRef = useRef(0);
 
-  const loadLiveData = async (url: string, key: string) => {
+  const loadLiveData = useCallback(async (url: string, key: string) => {
+    const seq = ++requestSeqRef.current;
     setLoading(true);
     setError(null);
     try {
       const [b, r] = await Promise.all([fetchBudget(url, key), fetchRuns(url, key)]);
+      if (seq !== requestSeqRef.current) return;
       setLiveBudget(b);
       setLiveRuns(r);
     } catch (err) {
+      if (seq !== requestSeqRef.current) return;
+      setLiveBudget(null);
+      setLiveRuns([]);
       setError(err instanceof Error ? err.message : "Failed to connect to BillingProof service.");
     } finally {
-      setLoading(false);
+      if (seq === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
-  };
+  }, []);
 
   useEffect(() => {
     if (mode === "live" && apiKey) {
       void loadLiveData(serviceUrl, apiKey);
     }
-  }, [mode, apiKey, serviceUrl]);
+  }, [mode, apiKey, serviceUrl, loadLiveData]);
 
-  const budget: BudgetView = mode === "live" && liveBudget ? liveBudget : demoState.budget;
+  const budget: BudgetView | null = mode === "live" ? liveBudget : demoState.budget;
   const runs: StoredRun[] = mode === "live" ? liveRuns : demoState.runs;
   const meterEvents: MeterEventRow[] =
     mode === "live" ? deriveMeterEventsFromRuns(liveRuns) : demoState.meterEvents;
@@ -102,7 +114,7 @@ export function DashboardView({
     return true;
   });
 
-  const handleConnectExisting = async (e: React.FormEvent) => {
+  const handleConnectExisting = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanedKey = keyDraft.trim();
     const cleanedUrl = urlDraft.trim().replace(/\/+$/, "");
@@ -110,13 +122,15 @@ export function DashboardView({
       setError("Paste a bp_key_... API key or create a new sandbox account.");
       return;
     }
+    setLiveBudget(null);
+    setLiveRuns([]);
+    setPendingCheckout(null);
     onServiceUrlChange(cleanedUrl);
-    localStorage.setItem("bp_api_key", cleanedKey);
+    sessionStorage.setItem("bp_api_key", cleanedKey);
     setApiKey(cleanedKey);
     setMode("live");
     setShowConnect(false);
-    setNotice("Connected to live BillingProof service.");
-    await loadLiveData(cleanedUrl, cleanedKey);
+    setNotice("Connecting to live BillingProof service…");
   };
 
   const handleProvisionAccount = async () => {
@@ -130,19 +144,20 @@ export function DashboardView({
         email: teamEmail,
         provisionToken,
       });
+      setLiveBudget(null);
+      setLiveRuns([]);
+      setPendingCheckout(null);
       onServiceUrlChange(cleanedUrl);
-      localStorage.setItem("bp_api_key", created.apiKey);
+      sessionStorage.setItem("bp_api_key", created.apiKey);
       setApiKey(created.apiKey);
       setKeyDraft(created.apiKey);
       setMode("live");
       setShowConnect(false);
       setNotice(
-        `Provisioned ${created.tenantId} (${created.customerId}) with $5.00 Starter Credit Grant. Save your key: ${created.apiKey}`
+        `Provisioned ${created.tenantId} (${created.customerId}) with $5.00 Starter Credit Grant. Copy your key from the Connect panel — it is stored only for this browser session.`
       );
-      await loadLiveData(cleanedUrl, created.apiKey);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Account provisioning failed.");
-    } finally {
       setLoading(false);
     }
   };
@@ -153,7 +168,7 @@ export function DashboardView({
     if (mode === "demo") {
       onDemoTopUp();
       setNotice(
-        "Stripe Checkout $10.00 top-up applied in Sandbox Demo (+100 transitions, +$10.00 Credit Grant)."
+        "Simulated $10.00 top-up applied in Sandbox Demo (+100 transitions, +$10.00 credit). Connect a live bp_key_ for real Stripe Checkout."
       );
       return;
     }
@@ -161,10 +176,13 @@ export function DashboardView({
     setTopUpBusy(true);
     try {
       const res = await createTopUp(serviceUrl, apiKey);
+      if (!isSafeHttpUrl(res.checkoutUrl)) {
+        throw new Error("Service returned an invalid Checkout URL.");
+      }
       setPendingCheckout({ sessionId: res.sessionId, checkoutUrl: res.checkoutUrl });
       window.open(res.checkoutUrl, "_blank", "noopener,noreferrer");
       setNotice(
-        `Opened Stripe Checkout session ${res.sessionId}. After completing payment, click "Confirm Paid Session".`
+        `Opened Stripe Checkout session ${res.sessionId}. After completing payment, click "Sync Top-Up Balance".`
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create Stripe Checkout session.");
@@ -185,7 +203,18 @@ export function DashboardView({
         `Verified payment_status="paid" idempotently: +${formatCents(out.creditedCents)} Credit Grant and +${out.transitionsAdded} transitions unlocked.`
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Top-up confirmation rejected.");
+      const msg = err instanceof Error ? err.message : "Top-up confirmation rejected.";
+      // Stripe's /topup/success redirect already applies the credit idempotently,
+      // so a subsequent /v1/topup/confirm returns 409 "already credited" — treat as synced and refresh!
+      if (/already credited/i.test(msg)) {
+        setPendingCheckout(null);
+        await loadLiveData(serviceUrl, apiKey);
+        setNotice(
+          "Top-up already verified and credited via Stripe Checkout redirect. Budget refreshed."
+        );
+      } else {
+        setError(msg);
+      }
     } finally {
       setConfirmBusy(false);
     }
@@ -272,32 +301,46 @@ export function DashboardView({
               </div>
               <div>
                 <label className="label" htmlFor="bp-api-key">
-                  X-API-Key (<code>bp_key_...</code>)
+                  X-API-Key (<code>bp_key_...</code>, session-only)
                 </label>
-                <input
-                  id="bp-api-key"
-                  className="input"
-                  value={keyDraft}
-                  onChange={(e) => setKeyDraft(e.target.value)}
-                  placeholder="bp_key_..."
-                />
+                <div style={{ display: "flex", gap: 6 }}>
+                  <input
+                    id="bp-api-key"
+                    type={showKey ? "text" : "password"}
+                    className="input"
+                    value={keyDraft}
+                    onChange={(e) => setKeyDraft(e.target.value)}
+                    placeholder="bp_key_..."
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={{ height: 36 }}
+                    onClick={() => setShowKey((v) => !v)}
+                    aria-label={showKey ? "Hide API key" : "Show API key"}
+                  >
+                    {showKey ? <EyeOff size={14} /> : <Eye size={14} />}
+                  </button>
+                </div>
               </div>
               <div style={{ display: "flex", gap: 8 }}>
                 <button type="submit" className="btn btn-primary btn-sm" disabled={loading}>
-                  Connect & Load Live Ledger
+                  Connect &amp; Load Live Ledger
                 </button>
                 {apiKey && (
                   <button
                     type="button"
                     className="btn btn-sm"
                     onClick={() => {
-                      localStorage.removeItem("bp_api_key");
+                      sessionStorage.removeItem("bp_api_key");
                       setApiKey("");
                       setKeyDraft("");
+                      setLiveBudget(null);
+                      setLiveRuns([]);
                       setMode("demo");
                     }}
                   >
-                    Clear Saved Key
+                    Clear Session Key
                   </button>
                 )}
               </div>
@@ -384,6 +427,42 @@ export function DashboardView({
         </div>
       )}
 
+      {/* Live Loading / Disconnected Guard (never leak demo numbers in live mode) */}
+      {!budget ? (
+        <section className="card card-padded" style={{ textAlign: "center", padding: "36px 24px" }}>
+          <h2 className="card-title">
+            {loading ? "Loading live tenant ledger…" : "Could not load live tenant"}
+          </h2>
+          <p style={{ margin: "6px auto 16px", maxWidth: 480, fontSize: 13.5, color: "var(--text-secondary)" }}>
+            {loading
+              ? `Fetching /v1/budget and /v1/runs from ${serviceUrl}.`
+              : "Check your X-API-Key and service URL, or switch back to the zero-login Sandbox Demo."}
+          </p>
+          <div style={{ display: "inline-flex", gap: 8 }}>
+            {!loading && (
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => void loadLiveData(serviceUrl, apiKey)}
+              >
+                <RefreshCw size={13} />
+                Retry Connection
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => {
+                setMode("demo");
+                setError(null);
+              }}
+            >
+              Switch to Sandbox Demo
+            </button>
+          </div>
+        </section>
+      ) : (
+        <>
       {/* Circuit Breaker Tripped Alert */}
       {budget.breakerTripped && (
         <div className="banner banner-fail">
@@ -399,13 +478,15 @@ export function DashboardView({
           </div>
           <button type="button" className="btn btn-primary btn-sm" onClick={() => void handleTopUp()}>
             <CreditCard size={13} />
-            Unlock +100 Transitions ($10 Stripe Checkout)
+            {mode === "demo"
+              ? "Simulate +100 Transitions ($10)"
+              : "Unlock +100 Transitions ($10 Stripe Checkout)"}
           </button>
         </div>
       )}
 
       {/* Pending Live Stripe Checkout Confirmation Bar */}
-      {pendingCheckout && (
+      {pendingCheckout && isSafeHttpUrl(pendingCheckout.checkoutUrl) && (
         <div className="banner banner-indigo">
           <div>
             <strong>Pending Stripe Checkout:</strong>{" "}
@@ -426,7 +507,7 @@ export function DashboardView({
               onClick={() => void handleConfirmPendingCheckout()}
               disabled={confirmBusy}
             >
-              {confirmBusy ? "Verifying..." : "Confirm Paid Session"}
+              {confirmBusy ? "Syncing…" : "Sync Top-Up Balance"}
             </button>
           </div>
         </div>
@@ -545,11 +626,10 @@ export function DashboardView({
       <section className="card">
         <div className="card-header">
           <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-            <div className="segmented" role="tablist">
+            <div className="segmented" role="group" aria-label="Ledger view">
               <button
                 type="button"
-                role="tab"
-                aria-selected={activeLedgerTab === "runs"}
+                aria-pressed={activeLedgerTab === "runs"}
                 className={`segmented-btn ${activeLedgerTab === "runs" ? "active" : ""}`}
                 onClick={() => setActiveLedgerTab("runs")}
               >
@@ -557,8 +637,7 @@ export function DashboardView({
               </button>
               <button
                 type="button"
-                role="tab"
-                aria-selected={activeLedgerTab === "meters"}
+                aria-pressed={activeLedgerTab === "meters"}
                 className={`segmented-btn ${activeLedgerTab === "meters" ? "active" : ""}`}
                 onClick={() => setActiveLedgerTab("meters")}
               >
@@ -687,7 +766,7 @@ export function DashboardView({
                                       <Badge tone="neutral">{run.durationMs}ms</Badge>
                                     )}
                                     <Badge tone={run.receipt.liveSubmitted ? "pass" : "warn"} dot>
-                                      {run.receipt.liveSubmitted ? "Stripe Meter Submitted" : "Simulated"}
+                                      {run.receipt.liveSubmitted ? "Stripe Meter Submitted" : "Simulated (Demo)"}
                                     </Badge>
                                   </div>
                                 </div>
@@ -762,6 +841,8 @@ export function DashboardView({
           </div>
         )}
       </section>
+        </>
+      )}
     </div>
   );
 }

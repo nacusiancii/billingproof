@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { BookOpen, ExternalLink, FlaskConical, LayoutDashboard, Palette } from "lucide-react";
 import { DEFAULT_SERVICE_URL, fetchHealth } from "./lib/api";
 import {
@@ -42,6 +42,8 @@ export function App() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [healthOffline, setHealthOffline] = useState(false);
   const [demoState, setDemoState] = useState<DemoState>(createInitialDemoState);
+  const demoStateRef = useRef(demoState);
+  demoStateRef.current = demoState;
 
   const navigate = (next: ViewRoute) => {
     setRoute(next);
@@ -110,8 +112,9 @@ export function App() {
     summaryLine: string;
     seed: number;
   }) => {
-    const res = applySimulatedRun(demoState, input);
+    const res = applySimulatedRun(demoStateRef.current, input);
     if (!res.ok) return res;
+    demoStateRef.current = res.next;
     setDemoState(res.next);
     return {
       ok: true as const,
@@ -121,7 +124,9 @@ export function App() {
   };
 
   const handleDemoTopUp = () => {
-    setDemoState((prev) => applySimulatedTopUp(prev));
+    const next = applySimulatedTopUp(demoStateRef.current);
+    demoStateRef.current = next;
+    setDemoState(next);
   };
 
   return (
@@ -164,7 +169,7 @@ export function App() {
           <div className="topbar-right">
             {health ? (
               <Badge tone="pass" dot>
-                Railway · {health.mode}
+                API · {health.mode === "LIVE_STRIPE" ? "STRIPE_SANDBOX" : health.mode}
               </Badge>
             ) : healthOffline ? (
               <Badge tone="warn" dot>

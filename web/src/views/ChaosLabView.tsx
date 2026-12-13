@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -17,6 +17,7 @@ import { Badge, BreakerGauge, CodeBlock, formatCents } from "../components/Primi
 const INITIAL_BUGS: InvariantId[] = ["INV-SIG", "INV-IDEM", "INV-MONO", "INV-OVERAGE"];
 
 interface TerminalLine {
+  id: number;
   text: string;
   tone?: "pass" | "fail" | "warn" | "muted";
 }
@@ -46,16 +47,35 @@ export function ChaosLabView({
   const [lastScore, setLastScore] = useState<number | null>(null);
   const [heldOutPassed, setHeldOutPassed] = useState<boolean>(false);
   const [breakerAlert, setBreakerAlert] = useState<string | null>(null);
+  const nextLogId = useRef(3);
+  const timerRef = useRef<number | null>(null);
   const [logs, setLogs] = useState<TerminalLine[]>([
     {
-      text: "$ billingproof verify --driver examples/vibesynth.driver.json --target-url http://127.0.0.1:4200",
+      id: 1,
+      text: "$ billingproof verify --driver examples/vibesynth.driver.json --target-url http://127.0.0.1:4200 --proxy-port 4299",
       tone: "muted",
     },
     {
-      text: "Ready. Click 'Run Full Chaos Sweep' to verify VibeSynth AI against all 6 Stripe invariants.",
+      id: 2,
+      text: "Ready (simulated browser target). Click 'Run Full Chaos Sweep' to verify VibeSynth AI against all 6 Stripe invariants.",
       tone: "muted",
     },
   ]);
+
+  const appendLogs = (entries: Array<{ text: string; tone?: TerminalLine["tone"] }>) => {
+    setLogs((prev) => {
+      const added = entries.map((e) => ({ id: nextLogId.current++, ...e }));
+      return [...prev, ...added].slice(-24);
+    });
+  };
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
 
   const computeScore = (bugs: InvariantId[]) =>
     INVARIANTS.reduce((sum, inv) => (bugs.includes(inv.id) ? sum : sum + inv.weight), 0);
@@ -75,10 +95,15 @@ export function ChaosLabView({
     const allClear = !onlyId && bugsNow.length === 0;
 
     const cmd = onlyId
-      ? `$ billingproof verify --driver examples/vibesynth.driver.json --only ${onlyId}`
-      : `$ billingproof verify --driver examples/vibesynth.driver.json --target-url http://127.0.0.1:4200`;
+      ? `$ billingproof verify --driver examples/vibesynth.driver.json --proxy-port 4299 --only ${onlyId}`
+      : `$ billingproof verify --driver examples/vibesynth.driver.json --target-url http://127.0.0.1:4200 --proxy-port 4299`;
 
-    window.setTimeout(() => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+    }
+
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
       const outcome = onRecordLabRun({
         targetName: "VibeSynth AI (Lab)",
         transitions,
@@ -95,8 +120,7 @@ export function ChaosLabView({
 
       if (!outcome.ok) {
         setBreakerAlert(outcome.error);
-        setLogs((prev) => [
-          ...prev,
+        appendLogs([
           { text: cmd, tone: "muted" },
           { text: `✗ ${outcome.error}`, tone: "fail" },
         ]);
@@ -104,7 +128,9 @@ export function ChaosLabView({
         return;
       }
 
-      const newLines: TerminalLine[] = [{ text: cmd, tone: "muted" }];
+      const newLines: Array<{ text: string; tone?: TerminalLine["tone"] }> = [
+        { text: cmd, tone: "muted" },
+      ];
       for (const inv of checkedInvs) {
         const failed = bugsNow.includes(inv.id);
         if (failed) {
@@ -128,11 +154,11 @@ export function ChaosLabView({
       }
 
       newLines.push({
-        text: `  → Score: ${score}/100 | Metered: ${transitions} transitions ($${(transitions / 100).toFixed(2)}) + ${outcome.newDefects} new unique defect(s) = ${formatCents(outcome.costCents)} total`,
+        text: `  → Score: ${score}/100 | Simulated metering: ${transitions} transitions ($${(transitions / 100).toFixed(2)}) + ${outcome.newDefects} new unique defect(s) = ${formatCents(outcome.costCents)}`,
         tone: allClear ? "pass" : "warn",
       });
 
-      setLogs((prev) => [...prev.slice(-18), ...newLines]);
+      appendLogs(newLines);
       setLastScore(score);
       setHeldOutPassed(allClear);
       if (failingChecked.length > 0) {
@@ -150,12 +176,11 @@ export function ChaosLabView({
 
   const handleSimulateBreakerTrip = () => {
     const remaining = Math.max(1, demoState.budget.breakerLimit - demoState.budget.breakerUsed);
-    // First consume remaining headroom to hit the breaker, then trigger 402
     if (demoState.budget.breakerUsed < demoState.budget.breakerLimit) {
       onRecordLabRun({
         targetName: "VibeSynth AI (Lab)",
         transitions: remaining,
-        failingInvariantIds: [],
+        failingInvariantIds: activeBugs,
         score: computeScore(activeBugs),
         heldOutPassed: false,
         summaryLine: `Stress burst reached ${demoState.budget.breakerLimit}/${demoState.budget.breakerLimit} circuit breaker limit`,
@@ -163,30 +188,38 @@ export function ChaosLabView({
       });
     }
     setBreakerAlert(
-      `HTTP 402 CIRCUIT_BREAKER_TRIPPED at ${demoState.budget.breakerLimit}/${demoState.budget.breakerLimit} transitions. Top up +$10.00 via Stripe Checkout to unlock +100 transitions.`
+      `HTTP 402 CIRCUIT_BREAKER_TRIPPED at ${demoState.budget.breakerLimit}/${demoState.budget.breakerLimit} transitions. Simulate a $10.00 top-up below (or connect a live bp_key_ in Dashboard for real Stripe Checkout).`
     );
-    setLogs((prev) => [
-      ...prev.slice(-16),
-      { text: "$ billingproof verify --driver examples/vibesynth.driver.json", tone: "muted" },
+    appendLogs([
+      { text: "$ billingproof verify --driver examples/vibesynth.driver.json --proxy-port 4299", tone: "muted" },
       {
         text: `✗ HTTP 402 CIRCUIT_BREAKER_TRIPPED (${demoState.budget.breakerLimit}/${demoState.budget.breakerLimit} transitions). Runaway loop halted.`,
         tone: "fail",
       },
       {
-        text: "  Top-up URL: https://checkout.stripe.com/c/pay/cs_test_billingproof_10usd",
+        text: "  Simulated Checkout prompt ready (+$10.00 credit grant / +100 transitions).",
         tone: "warn",
       },
     ]);
   };
 
   const handleResetLab = () => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+      setRunning(false);
+    }
     setActiveBugs(INITIAL_BUGS);
     setLastScore(null);
     setHeldOutPassed(false);
     setBreakerAlert(null);
     setSelectedInv("INV-IDEM");
     setLogs([
-      { text: "Reset VibeSynth AI (Lab) to initial 4-bug baseline (30/100).", tone: "muted" },
+      {
+        id: nextLogId.current++,
+        text: "Reset VibeSynth AI (Lab) to initial 4-bug baseline (30/100).",
+        tone: "muted",
+      },
     ]);
   };
 
@@ -286,17 +319,16 @@ export function ChaosLabView({
             onClick={() => {
               onDemoTopUp();
               setBreakerAlert(null);
-              setLogs((prev) => [
-                ...prev,
+              appendLogs([
                 {
-                  text: "✓ Stripe Checkout verified (payment_status=paid): +$10.00 Credit Grant & +100 transitions unlocked.",
+                  text: "✓ Simulated top-up applied in Chaos Lab: +$10.00 credit & +100 transitions unlocked.",
                   tone: "pass",
                 },
               ]);
             }}
           >
             <CreditCard size={13} />
-            Complete $10 Stripe Checkout Top-Up
+            Simulate $10 Top-Up (+100 Transitions)
           </button>
         </div>
       )}
@@ -364,9 +396,9 @@ export function ChaosLabView({
           </div>
 
           <div className="terminal" aria-live="polite">
-            {logs.map((line, i) => (
+            {logs.map((line) => (
               <div
-                key={i}
+                key={line.id}
                 className={`terminal-line ${line.tone ? `terminal-${line.tone}` : ""}`}
               >
                 {line.text}
@@ -400,7 +432,11 @@ export function ChaosLabView({
               <button
                 type="button"
                 className="btn btn-sm"
-                onClick={() => setActiveBugs((prev) => [...prev, spec.id])}
+                onClick={() => {
+                  setActiveBugs((prev) => (prev.includes(spec.id) ? prev : [...prev, spec.id]));
+                  setLastScore(null);
+                  setHeldOutPassed(false);
+                }}
               >
                 Re-inject Bug
               </button>

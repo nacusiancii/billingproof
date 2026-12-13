@@ -34,6 +34,37 @@ export function Badge({
   );
 }
 
+export async function copyToClipboard(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+}
+
+export function isSafeHttpUrl(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  try {
+    const u = new URL(raw);
+    return u.protocol === "https:" || u.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
 export function CopyButton({
   text,
   label = "Copy",
@@ -47,18 +78,8 @@ export function CopyButton({
 
   const handleCopy = async (e: React.MouseEvent) => {
     e.stopPropagation();
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1600);
-    } catch {
-      // Fallback for restricted clipboard contexts
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand("copy");
-      document.body.removeChild(ta);
+    const ok = await copyToClipboard(text);
+    if (ok) {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1600);
     }
@@ -105,12 +126,10 @@ export function IdChip({ label, value }: { label?: string; value: string }) {
   const [copied, setCopied] = useState(false);
 
   const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(value);
+    const ok = await copyToClipboard(value);
+    if (ok) {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1400);
-    } catch {
-      // ignore
     }
   };
 
@@ -158,7 +177,14 @@ export function BreakerGauge({
           {pct}%
         </span>
       </div>
-      <div className="gauge-track" role="progressbar" aria-valuenow={used} aria-valuemax={limit}>
+      <div
+        className="gauge-track"
+        role="progressbar"
+        aria-label="Circuit breaker transitions used"
+        aria-valuemin={0}
+        aria-valuenow={used}
+        aria-valuemax={limit}
+      >
         <div className={`gauge-fill ${tone}`} style={{ width: `${pct}%` }} />
       </div>
     </div>

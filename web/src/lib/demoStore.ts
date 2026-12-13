@@ -38,7 +38,7 @@ export function createInitialDemoState(): DemoState {
         costCents: 38,
         meterEventId: "ten_demo7f2a_run_9a4c1e82_tr_38",
         defectMeterEventIds: [],
-        liveSubmitted: true,
+        liveSubmitted: false,
         remainingCreditsCents: 214,
         breakerUsed: 136,
         breakerLimit: 200,
@@ -67,7 +67,7 @@ export function createInitialDemoState(): DemoState {
         costCents: 76,
         meterEventId: "ten_demo7f2a_run_7c18b304_tr_26",
         defectMeterEventIds: ["defect_ten_demo7f2a_launchcard_INV-OVERAGE"],
-        liveSubmitted: true,
+        liveSubmitted: false,
         remainingCreditsCents: 252,
         breakerUsed: 98,
         breakerLimit: 200,
@@ -96,7 +96,7 @@ export function createInitialDemoState(): DemoState {
         costCents: 34,
         meterEventId: "ten_demo7f2a_run_4f02d91a_tr_34",
         defectMeterEventIds: [],
-        liveSubmitted: true,
+        liveSubmitted: false,
         remainingCreditsCents: 328,
         breakerUsed: 72,
         breakerLimit: 200,
@@ -128,7 +128,7 @@ export function createInitialDemoState(): DemoState {
           "defect_ten_demo7f2a_vibesynth_ai_INV-IDEM",
           "defect_ten_demo7f2a_vibesynth_ai_INV-MONO",
         ],
-        liveSubmitted: true,
+        liveSubmitted: false,
         remainingCreditsCents: 362,
         breakerUsed: 38,
         breakerLimit: 200,
@@ -144,8 +144,8 @@ export function createInitialDemoState(): DemoState {
       value: 38,
       costCents: 38,
       timestamp: runs[0].timestamp,
-      liveSubmitted: true,
-      note: "LaunchCard — 100/100 + held-out PASS",
+      liveSubmitted: false,
+      note: "LaunchCard — 100/100 + held-out PASS (simulated)",
     },
     {
       id: "defect_ten_demo7f2a_launchcard_INV-OVERAGE",
@@ -153,7 +153,7 @@ export function createInitialDemoState(): DemoState {
       value: 1,
       costCents: 50,
       timestamp: runs[1].timestamp,
-      liveSubmitted: true,
+      liveSubmitted: false,
       note: "Unique defect caught: INV-OVERAGE (LaunchCard)",
     },
     {
@@ -162,7 +162,7 @@ export function createInitialDemoState(): DemoState {
       value: 26,
       costCents: 26,
       timestamp: runs[1].timestamp,
-      liveSubmitted: true,
+      liveSubmitted: false,
       note: "LaunchCard — targeted overage sweep",
     },
     {
@@ -171,7 +171,7 @@ export function createInitialDemoState(): DemoState {
       value: 34,
       costCents: 34,
       timestamp: runs[2].timestamp,
-      liveSubmitted: true,
+      liveSubmitted: false,
       note: "VibeSynth AI — INV-IDEM deduped (0 outcome charge)",
     },
     {
@@ -180,7 +180,7 @@ export function createInitialDemoState(): DemoState {
       value: 1,
       costCents: 50,
       timestamp: runs[3].timestamp,
-      liveSubmitted: true,
+      liveSubmitted: false,
       note: "Unique defect caught: INV-MONO (VibeSynth AI)",
     },
     {
@@ -189,7 +189,7 @@ export function createInitialDemoState(): DemoState {
       value: 1,
       costCents: 50,
       timestamp: runs[3].timestamp,
-      liveSubmitted: true,
+      liveSubmitted: false,
       note: "Unique defect caught: INV-IDEM (VibeSynth AI)",
     },
     {
@@ -198,7 +198,7 @@ export function createInitialDemoState(): DemoState {
       value: 38,
       costCents: 38,
       timestamp: runs[3].timestamp,
-      liveSubmitted: true,
+      liveSubmitted: false,
       note: "VibeSynth AI — baseline chaos sweep",
     },
   ];
@@ -299,7 +299,7 @@ export function applySimulatedRun(
       value: 1,
       costCents: DEFECT_OUTCOME_CENTS,
       timestamp,
-      liveSubmitted: true,
+      liveSubmitted: false,
       note: `Unique defect caught: ${inv} (${input.targetName})`,
     });
   }
@@ -323,7 +323,7 @@ export function applySimulatedRun(
     value: input.transitions,
     costCents: computeCostCents,
     timestamp,
-    liveSubmitted: true,
+    liveSubmitted: false,
     note: input.summaryLine,
   });
 
@@ -349,7 +349,7 @@ export function applySimulatedRun(
       costCents,
       meterEventId,
       defectMeterEventIds: newDefectIds,
-      liveSubmitted: true,
+      liveSubmitted: false,
       remainingCreditsCents: nextRemaining,
       breakerUsed: nextBreakerUsed,
       breakerLimit: prev.budget.breakerLimit,

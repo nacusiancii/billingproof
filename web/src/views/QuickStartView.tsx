@@ -20,7 +20,7 @@ export function QuickStartView({
   onNavigate: (route: ViewRoute) => void;
 }) {
   const [installTab, setInstallTab] = useState<"unix" | "source" | "windows">("unix");
-  const [modeTab, setModeTab] = useState<"hosted" | "local" | "mcp">("hosted");
+  const [modeTab, setModeTab] = useState<"local" | "hosted" | "mcp">("local");
   const [driverTab, setDriverTab] = useState<"simple" | "tiered" | "subprocess">("simple");
   const [targetUrl, setTargetUrl] = useState("http://127.0.0.1:4200");
   const [expandedInv, setExpandedInv] = useState<string | null>("INV-IDEM");
@@ -30,13 +30,13 @@ export function QuickStartView({
       ? `${INSTALL_CMD}\nbillingproof version`
       : installTab === "source"
         ? `git clone https://github.com/nacusiancii/billingproof.git\ncd billingproof && make build\n./bin/billingproof version`
-        : `# Download billingproof_windows_amd64.exe + SHA256SUMS from:\n# https://github.com/nacusiancii/billingproof/releases/latest\n.\\billingproof.exe version`;
+        : `# Download billingproof-windows-amd64.exe + SHA256SUMS from:\n# https://github.com/nacusiancii/billingproof/releases/latest\n.\\billingproof-windows-amd64.exe version`;
 
   const connectSnippet =
-    modeTab === "hosted"
-      ? `# 1. Provision isolated Stripe Sandbox tenant + $5.00 starter Credit Grant\nbillingproof init --service-url ${serviceUrl}\n\n# 2. Check remaining credits & local STRIPE_API_BASE shadow proxy URL\nbillingproof budget`
-      : modeTab === "local"
-        ? `# Zero account, zero network — runs 100% offline against your local app\nbillingproof verify --local \\\n  --driver billingproof.driver.json \\\n  --target-url ${targetUrl}`
+    modeTab === "local"
+      ? `# Zero account, zero token, zero network — runs 100% offline against your local app\nbillingproof verify --local \\\n  --driver billingproof.driver.json \\\n  --target-url ${targetUrl} \\\n  --proxy-port 4299`
+      : modeTab === "hosted"
+        ? `# Option A — Local Service Layer (open signup):\nbillingproof init --service-url http://127.0.0.1:4300\nbillingproof budget\n\n# Option B — Hosted Railway dev service (${serviceUrl}):\n# Dev signup is gated by X-Provision-Token. Mint a key via the Dashboard tab\n# (POST /v1/accounts with X-Provision-Token) and export:\nexport BILLINGPROOF_SERVICE_URL="${serviceUrl}"\nexport BILLINGPROOF_API_KEY="bp_key_..."\nbillingproof budget`
         : `// Add to Claude Desktop, Cursor, or T3 Code MCP config:\n{\n  "mcpServers": {\n    "billingproof": {\n      "command": "billingproof",\n      "args": ["mcp"]\n    }\n  }\n}\n// Exposes 5 tools: billingproof_verify, billingproof_replay_incident,\n// billingproof_generate_tests, billingproof_budget_status, billingproof_topup_credits`;
 
   const driverSnippet =
@@ -46,7 +46,7 @@ export function QuickStartView({
         ? LAUNCHCARD_DRIVER_JSON.replace("http://127.0.0.1:4500", targetUrl)
         : SUBPROCESS_PROTOCOL_EXAMPLE.replace("http://127.0.0.1:3000", targetUrl);
 
-  const hillClimbSnippet = `# 1. Start your target app routed through BillingProof's local shadow proxy (no real Stripe keys needed)\nSTRIPE_API_BASE=http://127.0.0.1:4299 STRIPE_SECRET_KEY=sk_test_local npm run dev\n\n# 2. Run baseline 6-invariant chaos sweep\nbillingproof verify --driver billingproof.driver.json --target-url ${targetUrl}\n\n# 3. Fix highest-weight failure & fast-check cheaply\nbillingproof verify --driver billingproof.driver.json --target-url ${targetUrl} --only INV-IDEM\n\n# 4. Shrink noisy production webhook incident traces via Zeller ddmin\nbillingproof replay --driver billingproof.driver.json --events incident.json --condition double_credit`;
+  const hillClimbSnippet = `# 1. Start your target app pointed at BillingProof's local shadow proxy (no real Stripe keys needed)\nSTRIPE_API_BASE=http://127.0.0.1:4299 STRIPE_SECRET_KEY=sk_test_local npm run dev\n\n# 2. Run baseline 6-invariant chaos sweep (pass --proxy-port 4299 so verify binds that port)\nbillingproof verify --driver billingproof.driver.json --target-url ${targetUrl} --proxy-port 4299\n\n# 3. Fix highest-weight failure & fast-check cheaply\nbillingproof verify --driver billingproof.driver.json --target-url ${targetUrl} --proxy-port 4299 --only INV-IDEM\n\n# 4. Shrink noisy production webhook incident traces via Zeller ddmin\nbillingproof replay --driver billingproof.driver.json --events incident.json --condition double_credit`;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
@@ -162,7 +162,7 @@ export function QuickStartView({
                   Static CLI + stdio MCP server + embedded <code>STRIPE_API_BASE</code> shadow proxy. Zero runtime dependencies.
                 </p>
               </div>
-              <div className="segmented" role="tablist">
+              <div className="segmented" role="group" aria-label="Install method">
                 {(
                   [
                     ["unix", "macOS / Linux"],
@@ -173,8 +173,7 @@ export function QuickStartView({
                   <button
                     key={key}
                     type="button"
-                    role="tab"
-                    aria-selected={installTab === key}
+                    aria-pressed={installTab === key}
                     className={`segmented-btn ${installTab === key ? "active" : ""}`}
                     onClick={() => setInstallTab(key)}
                   >
@@ -207,19 +206,18 @@ export function QuickStartView({
                   Connect to the hosted Railway Service Layer, run offline, or expose 5 MCP tools to your coding agent.
                 </p>
               </div>
-              <div className="segmented" role="tablist">
+              <div className="segmented" role="group" aria-label="Execution mode">
                 {(
                   [
-                    ["hosted", "Hosted Service"],
                     ["local", "Offline --local"],
+                    ["hosted", "Hosted Service"],
                     ["mcp", "MCP Agent"],
                   ] as const
                 ).map(([key, label]) => (
                   <button
                     key={key}
                     type="button"
-                    role="tab"
-                    aria-selected={modeTab === key}
+                    aria-pressed={modeTab === key}
                     className={`segmented-btn ${modeTab === key ? "active" : ""}`}
                     onClick={() => setModeTab(key)}
                   >
@@ -252,7 +250,7 @@ export function QuickStartView({
                   Drop a declarative <code>billingproof.driver.json</code> with dot-path extractors, or pass <code>--driver-cmd</code> for custom auth/DB hooks.
                 </p>
               </div>
-              <div className="segmented" role="tablist">
+              <div className="segmented" role="group" aria-label="Driver format">
                 {(
                   [
                     ["simple", "Simple JSON"],
@@ -263,8 +261,7 @@ export function QuickStartView({
                   <button
                     key={key}
                     type="button"
-                    role="tab"
-                    aria-selected={driverTab === key}
+                    aria-pressed={driverTab === key}
                     className={`segmented-btn ${driverTab === key ? "active" : ""}`}
                     onClick={() => setDriverTab(key)}
                   >
