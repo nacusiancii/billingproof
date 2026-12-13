@@ -21,18 +21,28 @@ BillingProof is **Verification as a Service**: *verify your payment integrations
 
 ## Clean Adapter Boundary
 
-### 1. User Layer (`internal/provider/` — Phase 1)
+### 1. User Layer (`internal/provider/` — Phase 1 Complete)
 
-Express the 6 chaos scenarios in `internal/engine/chaos.go` using **canonical billing events** (`CheckoutCompleted`, `InvoicePaid`, `SubscriptionUpdated`, `SubscriptionCanceled`, `PaymentFailed`) instead of raw Stripe event names.
+The 6 chaos scenarios in `internal/engine/chaos.go` operate on **canonical billing events** (`EventCheckoutCompleted`, `EventInvoicePaid`, `EventPaymentFailed`, `EventSubUpdated`, `EventSubCanceled`) instead of raw Stripe event names.
 
 ```go
 type Provider interface {
     Name() string
-    NewTenant(rng *RNG) *TenantIDs
-    BuildWebhook(step CanonicalStep, tenant *TenantIDs, secret string, credits int, rng *RNG) (body []byte, headers map[string]string, eventID string, err error)
-    MountProxyRoutes(mux *http.ServeMux, store *proxy.Store)
-    FixHint(inv InvariantID) string
+    DisplayName() string
+    ProxyEnvVar() string
+    ProxyExampleEnv(proxyURL string) string
+    SignatureHeader() string
+
+    NewTenant(randFloat func() float64) *TenantIDs
+    EventName(ev CanonicalEvent) string
+    ParseEvent(wireName string) (CanonicalEvent, bool)
     ReplayEventNames() []string
+
+    BuildWebhook(req WebhookRequest, tenant *TenantIDs, secret string, defaultCredits int, randFloat func() float64) (*BuiltWebhook, error)
+    ProxyHandler() proxy.RouteHandler
+
+    FixHint(invariantID string) string
+    DirectSmokeJS(credits int, secretEnvVar string) string
 }
 ```
 
@@ -56,6 +66,6 @@ No billing-rail abstraction required while BillingProof meters itself on Stripe.
 ## Phased Rollout
 
 - **Phase 0 (Complete):** Align positioning copy (*Verification as a Service*), add the Supported & Planned Integrations indicator to `web/`, and document the adapter boundary here. Zero Go/Service runtime changes.
-- **Phase 1 (Stripe Parity Refactor):** Extract `internal/provider` with Stripe as the first implementation; verify identical results on `make test` and existing drivers.
+- **Phase 1 (Complete):** Extracted `internal/provider` with Stripe as the first implementation, split `internal/proxy` into canonical `Store` + pluggable `RouteHandler`, added optional `"provider"` to the driver contract, and verified 100% Stripe parity plus custom-provider engine tests.
 - **Phase 2 (Paddle Billing v2):** Implement the Paddle provider adapter, shadow proxy routes, MCP replay enum support, and sample driver.
 - **Phase 3 (HubSpot CRM Sync):** Add the `HUBSPOT_API_BASE` shadow proxy routes and optional `INV-CRM-SYNC` invariant, then flip the UI badges from Planned to Live.

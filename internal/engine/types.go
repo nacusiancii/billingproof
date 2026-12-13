@@ -1,5 +1,7 @@
 package engine
 
+import "github.com/nacusiancii/billingproof/internal/provider"
+
 type InvariantID string
 
 const (
@@ -44,20 +46,21 @@ const (
 )
 
 type ChaosStep struct {
-	Kind               StepKind `json:"kind"`
-	ID                 string   `json:"id"`
-	Label              string   `json:"label"`
-	EventType          string   `json:"eventType,omitempty"`
-	ReplayKey          string   `json:"replayKey,omitempty"`
-	TamperSignature    string   `json:"tamperSignature,omitempty"` // "", "missing", "invalid"
-	AmountCents        int      `json:"amountCents,omitempty"`
-	PlanCredits        int      `json:"planCredits,omitempty"`
-	CanonicalSubStatus string   `json:"canonicalSubStatus,omitempty"`
-	Stale              bool     `json:"stale,omitempty"`
-	Enabled            bool     `json:"enabled,omitempty"`
-	Units              int      `json:"units,omitempty"`
-	Parallel           int      `json:"parallel,omitempty"`
-	UnitsEach          int      `json:"unitsEach,omitempty"`
+	Kind               StepKind                `json:"kind"`
+	ID                 string                  `json:"id"`
+	Label              string                  `json:"label"`
+	CanonicalEvent     provider.CanonicalEvent `json:"-"`
+	EventType          string                  `json:"eventType,omitempty"`
+	ReplayKey          string                  `json:"replayKey,omitempty"`
+	TamperSignature    string                  `json:"tamperSignature,omitempty"` // "", "missing", "invalid"
+	AmountCents        int                     `json:"amountCents,omitempty"`
+	PlanCredits        int                     `json:"planCredits,omitempty"`
+	CanonicalSubStatus string                  `json:"canonicalSubStatus,omitempty"`
+	Stale              bool                    `json:"stale,omitempty"`
+	Enabled            bool                    `json:"enabled,omitempty"`
+	Units              int                     `json:"units,omitempty"`
+	Parallel           int                     `json:"parallel,omitempty"`
+	UnitsEach          int                     `json:"unitsEach,omitempty"`
 }
 
 type ReproStep struct {
@@ -133,6 +136,7 @@ type VerificationRun struct {
 	RunID               string               `json:"runId"`
 	Timestamp           string               `json:"timestamp"`
 	TargetName          string               `json:"targetName"`
+	Provider            string               `json:"provider,omitempty"`
 	SummaryLine         string               `json:"summaryLine"`
 	Seed                uint32               `json:"seed"`
 	HeldOutSeed         *uint32              `json:"heldOutSeed,omitempty"`

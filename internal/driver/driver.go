@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strings"
 )
 
 var envPlaceholderRe = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(:-([^}]*))?\}`)
@@ -26,6 +27,7 @@ type ConsumeOutcome struct {
 
 type Metadata struct {
 	Name                    string `json:"name"`
+	Provider                string `json:"provider,omitempty"`
 	WebhookURL              string `json:"webhookUrl"`
 	WebhookSecret           string `json:"webhookSecret"`
 	IncludedCreditsPerCycle int    `json:"includedCreditsPerCycle"`
@@ -46,6 +48,7 @@ type Driver interface {
 type LoadOptions struct {
 	DriverPath    string
 	DriverCmd     string
+	Provider      string
 	TargetURL     string
 	WebhookURL    string
 	WebhookSecret string
@@ -67,7 +70,22 @@ func Load(ctx context.Context, opts LoadOptions) (Driver, error) {
 	if opts.DriverPath == "" {
 		return nil, fmt.Errorf("either --driver <path> or --driver-cmd <cmd> is required")
 	}
-	return LoadJSONDriver(opts.DriverPath, opts.TargetURL, opts.WebhookSecret)
+	jd, err := LoadJSONDriver(opts.DriverPath, opts.TargetURL, opts.WebhookSecret)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(opts.Provider) != "" {
+		jd.meta.Provider = normalizeProvider(opts.Provider)
+	}
+	return jd, nil
+}
+
+func normalizeProvider(name string) string {
+	p := strings.ToLower(strings.TrimSpace(name))
+	if p == "" {
+		return "stripe"
+	}
+	return p
 }
 
 func expandEnvPlaceholder(s string) string {

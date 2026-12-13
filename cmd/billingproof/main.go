@@ -17,6 +17,7 @@ import (
 	"github.com/nacusiancii/billingproof/internal/driver"
 	"github.com/nacusiancii/billingproof/internal/engine"
 	"github.com/nacusiancii/billingproof/internal/mcp"
+	"github.com/nacusiancii/billingproof/internal/provider"
 	"github.com/nacusiancii/billingproof/internal/proxy"
 )
 
@@ -160,9 +161,10 @@ func cmdVerify(args []string) error {
 	fs := flag.NewFlagSet("verify", flag.ExitOnError)
 	driverPath := fs.String("driver", "", "Path to billingproof.driver.json")
 	driverCmd := fs.String("driver-cmd", "", "Escape hatch subprocess driver command (JSON-lines stdin/stdout)")
+	providerFlag := fs.String("provider", "", "Override payment provider (default from driver JSON or stripe)")
 	targetURL := fs.String("target-url", "", "Override base URL of the running target app")
 	webhookURL := fs.String("webhook-url", "", "Override webhook URL (useful with --driver-cmd)")
-	webhookSecret := fs.String("webhook-secret", "", "Override Stripe webhook signing secret")
+	webhookSecret := fs.String("webhook-secret", "", "Override webhook signing secret")
 	onlyFlag := fs.String("only", "", "Comma-separated invariant IDs to run (e.g. INV-IDEM,INV-MONO)")
 	seedFlag := fs.Uint("seed", 0, "Optional deterministic PRNG seed")
 	proxyPortFlag := fs.Int("proxy-port", defaultProxyPort(0), "Embedded STRIPE_API_BASE shadow proxy port (0 = ephemeral; auto-attaches if standalone proxy runs on this port)")
@@ -230,10 +232,16 @@ func cmdVerify(args []string) error {
 	drv, err := driver.Load(ctx, driver.LoadOptions{
 		DriverPath:    *driverPath,
 		DriverCmd:     *driverCmd,
+		Provider:      *providerFlag,
 		TargetURL:     *targetURL,
 		WebhookURL:    *webhookURL,
 		WebhookSecret: *webhookSecret,
 	})
+	if err != nil {
+		return err
+	}
+
+	prov, err := provider.Get(drv.Meta().Provider)
 	if err != nil {
 		return err
 	}
@@ -247,7 +255,7 @@ func cmdVerify(args []string) error {
 		}
 		shadowProxy = rp
 	} else {
-		lp := proxy.New()
+		lp := proxy.New(prov.ProxyHandler())
 		if _, err := lp.Start(*proxyPortFlag); err != nil {
 			if *proxyPortFlag > 0 {
 				candidateURL := fmt.Sprintf("http://127.0.0.1:%d", *proxyPortFlag)
@@ -272,6 +280,7 @@ func cmdVerify(args []string) error {
 	run, err := engine.Verify(ctx, engine.VerifyOptions{
 		Version:     Version,
 		Driver:      drv,
+		Provider:    prov,
 		Proxy:       shadowProxy,
 		Seed:        uint32(*seedFlag),
 		Only:        only,
@@ -333,6 +342,7 @@ func cmdReplay(args []string) error {
 	fs := flag.NewFlagSet("replay", flag.ExitOnError)
 	driverPath := fs.String("driver", "", "Path to billingproof.driver.json")
 	driverCmd := fs.String("driver-cmd", "", "Optional subprocess driver command")
+	providerFlag := fs.String("provider", "", "Override payment provider (default from driver JSON or stripe)")
 	targetURL := fs.String("target-url", "", "Override target app base URL")
 	webhookSecret := fs.String("webhook-secret", "", "Override webhook secret")
 	eventsPath := fs.String("events", "", "Path to JSON file containing webhook events array")
@@ -371,6 +381,7 @@ func cmdReplay(args []string) error {
 	drv, err := driver.Load(ctx, driver.LoadOptions{
 		DriverPath:    *driverPath,
 		DriverCmd:     *driverCmd,
+		Provider:      *providerFlag,
 		TargetURL:     *targetURL,
 		WebhookSecret: *webhookSecret,
 	})
@@ -378,8 +389,13 @@ func cmdReplay(args []string) error {
 		return err
 	}
 
+	prov, err := provider.Get(drv.Meta().Provider)
+	if err != nil {
+		return err
+	}
+
 	var shadowProxy proxy.Backend
-	lp := proxy.New()
+	lp := proxy.New(prov.ProxyHandler())
 	if _, err := lp.Start(0); err == nil {
 		shadowProxy = lp
 		defer func() {
@@ -409,18 +425,46 @@ func cmdReplay(args []string) error {
 
 func cmdProxy(args []string) error {
 	fs := flag.NewFlagSet("proxy", flag.ExitOnError)
-	port := fs.Int("port", 4299, "Port to bind the local STRIPE_API_BASE shadow proxy")
+	port := fs.Int("port", 4299, "Port to bind the local shadow proxy")
+	providerFlag := fs.String("provider", provider.DefaultName, "Provider routes to mount (default: stripe; or 'all')")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
-	p := proxy.New()
+	var handlers []proxy.RouteHandler
+	var providers []provider.Provider
+	var headerEnv string
+	if strings.EqualFold(strings.TrimSpace(*providerFlag), "all") {
+		for _, name := range provider.Names() {
+			prov, err := provider.Get(name)
+			if err != nil {
+				return err
+			}
+			providers = append(providers, prov)
+			if h := prov.ProxyHandler(); h != nil {
+				handlers = append(handlers, h)
+			}
+		}
+		headerEnv = "multi-provider"
+	} else {
+		prov, err := provider.Get(*providerFlag)
+		if err != nil {
+			return err
+		}
+		providers = []provider.Provider{prov}
+		handlers = []proxy.RouteHandler{prov.ProxyHandler()}
+		headerEnv = prov.ProxyEnvVar()
+	}
+
+	p := proxy.New(handlers...)
 	u, err := p.Start(*port)
 	if err != nil {
 		return err
 	}
-	fmt.Printf("BillingProof STRIPE_API_BASE shadow proxy listening at %s\n", u)
-	fmt.Printf("Start your app with: STRIPE_API_BASE=%s STRIPE_SECRET_KEY=sk_test_local\n", u)
+	fmt.Printf("BillingProof %s shadow proxy listening at %s\n", headerEnv, u)
+	for _, prov := range providers {
+		fmt.Printf("Start your app with: %s\n", prov.ProxyExampleEnv(u))
+	}
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
@@ -518,7 +562,7 @@ func cmdMCP(args []string) error {
 		return err
 	}
 
-	shadowProxy := proxy.New()
+	shadowProxy := proxy.New(provider.AllProxyHandlers()...)
 	if _, err := shadowProxy.Start(*proxyPort); err != nil {
 		return fmt.Errorf("start embedded shadow proxy: %w", err)
 	}
