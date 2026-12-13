@@ -82,7 +82,7 @@
   --shadow-sm: 0 2px 6px rgba(15, 23, 42, 0.06);
   --shadow-focus: 0 0 0 3px rgba(91, 82, 245, 0.16);
 
-  /* Motion (Reverb Rule: fast, functional only) */
+  /* Motion: fast, functional only */
   --ease-fast: 140ms cubic-bezier(0.2, 0, 0, 1);
 
   /* Layout */

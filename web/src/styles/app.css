@@ -328,6 +328,7 @@ button {
 
 .card-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
@@ -426,6 +427,42 @@ button {
   line-height: 1.6;
 }
 
+.code-block pre.wrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Thin, dark-native scrollbars on dark code surfaces (no fat gray bars on Linux Chrome/Brave) */
+.code-block pre,
+.terminal {
+  color-scheme: dark;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.32) transparent;
+}
+.code-block pre::-webkit-scrollbar,
+.terminal::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.code-block pre::-webkit-scrollbar-track,
+.terminal::-webkit-scrollbar-track,
+.code-block pre::-webkit-scrollbar-corner,
+.terminal::-webkit-scrollbar-corner {
+  background: transparent;
+}
+.code-block pre::-webkit-scrollbar-thumb,
+.terminal::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.32);
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+.code-block pre::-webkit-scrollbar-thumb:hover,
+.terminal::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.5);
+  background-clip: padding-box;
+}
+
 .copy-inline {
   display: inline-flex;
   align-items: center;
@@ -445,6 +482,17 @@ button {
   border-color: rgba(148, 163, 184, 0.4);
 }
 
+.copy-inline.copied,
+.copy-inline.copied:hover {
+  border-color: rgba(52, 211, 153, 0.55);
+  color: #34d399;
+}
+
+.btn.copied {
+  border-color: var(--status-pass-border);
+  color: var(--status-pass);
+}
+
 .id-chip {
   display: inline-flex;
   align-items: center;
@@ -457,6 +505,20 @@ button {
   font-family: var(--font-mono);
   font-size: 11.5px;
   transition: border-color var(--ease-fast), background var(--ease-fast);
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.id-chip > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.id-chip > svg {
+  flex-shrink: 0;
 }
 
 .id-chip:hover {
@@ -516,6 +578,33 @@ button {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--space-5);
+}
+
+.grid-2 > *,
+.grid-3 > *,
+.grid-4 > * {
+  min-width: 0;
+}
+
+.chip-strip {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: nowrap;
 }
 
 .kpi-label {
@@ -798,7 +887,7 @@ button {
   padding-top: 16px;
   border-top: 1px solid var(--border-hairline);
   display: grid;
-  grid-template-columns: 180px 160px 1fr auto;
+  grid-template-columns: 180px 160px minmax(0, 1fr) auto;
   gap: 16px;
   align-items: center;
 }
@@ -823,7 +912,7 @@ button {
   .grid-2,
   .stat-strip,
   .lab-telemetry-strip {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .connect-divider {
     padding-left: 0;
@@ -841,25 +930,88 @@ button {
 
 @media (max-width: 680px) {
   .topbar {
+    position: static;
     height: auto;
     padding: 8px 0;
   }
   .topbar-inner {
     flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .topbar-right {
+    min-width: 0;
+    gap: 2px;
+  }
+  .topbar-right .btn {
+    padding: 0 6px;
   }
   .nav-tabs {
     order: 3;
     width: 100%;
     overflow-x: auto;
+    scrollbar-width: none;
     padding-bottom: 2px;
   }
+  .nav-tabs::-webkit-scrollbar {
+    display: none;
+  }
+  .nav-tab {
+    flex: 1 0 auto;
+    justify-content: center;
+    padding: 0 8px;
+  }
   .grid-4 {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .hero-title {
     font-size: 26px;
   }
   .main-container {
     padding: var(--space-5) var(--space-4) var(--space-10);
+  }
+}
+
+/* Topbar API pill: truncate long host labels instead of blowing out the row */
+.api-pill {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 260px;
+}
+.api-pill .badge {
+  max-width: 100%;
+  min-width: 0;
+}
+.truncate {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 680px) {
+  .hide-sm {
+    display: none;
+  }
+  .topbar-inner {
+    column-gap: 8px;
+  }
+  .topbar-right {
+    flex: 1 1 0;
+    justify-content: flex-end;
+  }
+  .api-pill {
+    max-width: none;
+    overflow: hidden;
+  }
+  .api-pill .badge {
+    overflow: hidden;
+  }
+}
+
+/* Wrap long one-liners only when the viewport is too narrow to show them whole */
+@media (max-width: 880px) {
+  .code-block pre.wrap-sm {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
 }

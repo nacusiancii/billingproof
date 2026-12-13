@@ -6,15 +6,21 @@ import {
   CreditCard,
   Play,
   RotateCcw,
+  ShieldCheck,
   Wrench,
   XCircle,
 } from "lucide-react";
 import { INVARIANTS } from "../lib/invariants";
-import type { DemoState } from "../lib/demoStore";
+import type { DemoState, SimulatedRunInput } from "../lib/demoStore";
 import type { InvariantId, ViewRoute } from "../lib/types";
 import { Badge, BreakerGauge, CodeBlock, formatCents } from "../components/Primitives";
 
 const INITIAL_BUGS: InvariantId[] = ["INV-SIG", "INV-IDEM", "INV-MONO", "INV-OVERAGE"];
+const LAB_TARGET_URL = "http://127.0.0.1:4200";
+const LAB_DRIVER = "examples/vibesynth.driver.json";
+// Raw chaos transitions per run; the engine meters ceil(raw / 5), clamped to [1, 12].
+const FULL_SWEEP_RAW = 36;
+const FAST_CHECK_RAW = 8;
 
 interface TerminalLine {
   id: number;
@@ -29,15 +35,17 @@ export function ChaosLabView({
   onNavigate,
 }: {
   demoState: DemoState;
-  onRecordLabRun: (input: {
-    targetName: string;
-    transitions: number;
-    failingInvariantIds: InvariantId[];
-    score: number;
-    heldOutPassed: boolean;
-    summaryLine: string;
-    seed: number;
-  }) => { ok: true; costCents: number; newDefects: number } | { ok: false; error: string };
+  onRecordLabRun: (
+    input: SimulatedRunInput
+  ) =>
+    | {
+        ok: true;
+        costCents: number;
+        computeCostCents: number;
+        meteredTransitions: number;
+        newDefects: number;
+      }
+    | { ok: false; error: string };
   onDemoTopUp: () => void;
   onNavigate: (route: ViewRoute) => void;
 }) {
@@ -49,10 +57,11 @@ export function ChaosLabView({
   const [breakerAlert, setBreakerAlert] = useState<string | null>(null);
   const nextLogId = useRef(3);
   const timerRef = useRef<number | null>(null);
+  const terminalRef = useRef<HTMLDivElement | null>(null);
   const [logs, setLogs] = useState<TerminalLine[]>([
     {
       id: 1,
-      text: "$ billingproof verify --driver examples/vibesynth.driver.json --target-url http://127.0.0.1:4200 --proxy-port 4299",
+      text: `$ billingproof verify --driver ${LAB_DRIVER} --target-url ${LAB_TARGET_URL} --proxy-port 4299`,
       tone: "muted",
     },
     {
@@ -69,6 +78,12 @@ export function ChaosLabView({
     });
   };
 
+  // Keep the newest terminal output in view.
+  useEffect(() => {
+    const el = terminalRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [logs]);
+
   useEffect(() => {
     return () => {
       if (timerRef.current !== null) {
@@ -80,13 +95,13 @@ export function ChaosLabView({
   const computeScore = (bugs: InvariantId[]) =>
     INVARIANTS.reduce((sum, inv) => (bugs.includes(inv.id) ? sum : sum + inv.weight), 0);
 
-  const runVerification = (opts?: { only?: InvariantId; customBugs?: InvariantId[]; forceTransitions?: number }) => {
+  const runVerification = (opts?: { only?: InvariantId; customBugs?: InvariantId[] }) => {
     setBreakerAlert(null);
     setRunning(true);
 
     const bugsNow = opts?.customBugs ?? activeBugs;
     const onlyId = opts?.only;
-    const transitions = opts?.forceTransitions ?? (onlyId ? 8 : 36);
+    const rawTransitions = onlyId ? FAST_CHECK_RAW : FULL_SWEEP_RAW;
     const seed = 918273;
 
     const checkedInvs = onlyId ? INVARIANTS.filter((i) => i.id === onlyId) : INVARIANTS;
@@ -95,8 +110,8 @@ export function ChaosLabView({
     const allClear = !onlyId && bugsNow.length === 0;
 
     const cmd = onlyId
-      ? `$ billingproof verify --driver examples/vibesynth.driver.json --proxy-port 4299 --only ${onlyId}`
-      : `$ billingproof verify --driver examples/vibesynth.driver.json --target-url http://127.0.0.1:4200 --proxy-port 4299`;
+      ? `$ billingproof verify --driver ${LAB_DRIVER} --target-url ${LAB_TARGET_URL} --proxy-port 4299 --only ${onlyId}`
+      : `$ billingproof verify --driver ${LAB_DRIVER} --target-url ${LAB_TARGET_URL} --proxy-port 4299`;
 
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current);
@@ -106,10 +121,10 @@ export function ChaosLabView({
       timerRef.current = null;
       const outcome = onRecordLabRun({
         targetName: "VibeSynth AI (Lab)",
-        transitions,
+        rawTransitions,
         failingInvariantIds: failingChecked,
         score,
-        heldOutPassed: allClear,
+        heldOutPassed: allClear ? true : null,
         summaryLine: onlyId
           ? `Fast-check --only ${onlyId}: ${failingChecked.length === 0 ? "PASS" : "FAIL"}`
           : allClear
@@ -154,7 +169,7 @@ export function ChaosLabView({
       }
 
       newLines.push({
-        text: `  → Score: ${score}/100 | Simulated metering: ${transitions} transitions ($${(transitions / 100).toFixed(2)}) + ${outcome.newDefects} new unique defect(s) = ${formatCents(outcome.costCents)}`,
+        text: `  → Score: ${score}/100 | Simulated metering: ${rawTransitions} raw → ${outcome.meteredTransitions} metered transitions (${formatCents(outcome.computeCostCents)}) + ${outcome.newDefects} new unique defect(s) = ${formatCents(outcome.costCents)}`,
         tone: allClear ? "pass" : "warn",
       });
 
@@ -179,10 +194,11 @@ export function ChaosLabView({
     if (demoState.budget.breakerUsed < demoState.budget.breakerLimit) {
       onRecordLabRun({
         targetName: "VibeSynth AI (Lab)",
-        transitions: remaining,
+        rawTransitions: remaining * 5,
+        meteredOverride: remaining,
         failingInvariantIds: activeBugs,
         score: computeScore(activeBugs),
-        heldOutPassed: false,
+        heldOutPassed: null,
         summaryLine: `Stress burst reached ${demoState.budget.breakerLimit}/${demoState.budget.breakerLimit} circuit breaker limit`,
         seed: 918299,
       });
@@ -191,7 +207,10 @@ export function ChaosLabView({
       `HTTP 402 CIRCUIT_BREAKER_TRIPPED at ${demoState.budget.breakerLimit}/${demoState.budget.breakerLimit} transitions. Simulate a $10.00 top-up below (or connect a live bp_key_ in Dashboard for real Stripe Checkout).`
     );
     appendLogs([
-      { text: "$ billingproof verify --driver examples/vibesynth.driver.json --proxy-port 4299", tone: "muted" },
+      {
+        text: `$ billingproof verify --driver ${LAB_DRIVER} --target-url ${LAB_TARGET_URL} --proxy-port 4299`,
+        tone: "muted",
+      },
       {
         text: `✗ HTTP 402 CIRCUIT_BREAKER_TRIPPED (${demoState.budget.breakerLimit}/${demoState.budget.breakerLimit} transitions). Runaway loop halted.`,
         tone: "fail",
@@ -333,6 +352,26 @@ export function ChaosLabView({
         </div>
       )}
 
+      {activeBugs.length === 0 && !heldOutPassed && !breakerAlert && (
+        <div className="banner banner-pass">
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <ShieldCheck size={16} />
+            <span>
+              All 6 invariants fixed. Run the final full sweep to score 100/100 and verify the held-out seed.
+            </span>
+          </div>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => runVerification()}
+            disabled={running}
+          >
+            <Play size={13} />
+            {running ? "Running…" : "Run Final Held-Out Sweep"}
+          </button>
+        </div>
+      )}
+
       {/* Main Split: 6 Invariants Matrix + Inspector */}
       <div className="grid-2" style={{ alignItems: "start" }}>
         {/* Left: Invariant Cards + Terminal */}
@@ -395,7 +434,7 @@ export function ChaosLabView({
             </div>
           </div>
 
-          <div className="terminal" aria-live="polite">
+          <div className="terminal" aria-live="polite" ref={terminalRef}>
             {logs.map((line) => (
               <div
                 key={line.id}
@@ -409,8 +448,16 @@ export function ChaosLabView({
 
         {/* Right: ddmin Shrunk Trace & Canonical Fix */}
         <div className="card card-padded" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <div
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+            }}
+          >
+            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
               <Badge tone={isSelectedBuggy ? "fail" : "pass"} dot>
                 {spec.id} · {isSelectedBuggy ? "FAILING" : "PASSING"}
               </Badge>
@@ -473,12 +520,25 @@ export function ChaosLabView({
                 ? `Zeller ddmin Minimal Trace (${spec.ddminRawCount} noisy events -> ${spec.ddminShrunkTrace.length} minimal)`
                 : "Invariant Verified — Zero Counterexamples"}
             </div>
-            <div className="mono" style={{ fontSize: 12, display: "flex", flexDirection: "column", gap: 4 }}>
-              {spec.ddminShrunkTrace.map((step, idx) => (
-                <div key={idx}>
-                  {idx + 1}. {step}
-                </div>
-              ))}
+            <div
+              className="mono"
+              style={{
+                fontSize: 12,
+                display: "flex",
+                flexDirection: "column",
+                gap: 4,
+                overflowWrap: "anywhere",
+              }}
+            >
+              {isSelectedBuggy ? (
+                spec.ddminShrunkTrace.map((step, idx) => (
+                  <div key={idx}>
+                    {idx + 1}. {step}
+                  </div>
+                ))
+              ) : (
+                <div>✓ Passed: {spec.attackVector}</div>
+              )}
             </div>
           </div>
 
