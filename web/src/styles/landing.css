@@ -1281,3 +1281,14 @@
     filter: none;
   }
 }
+
+.spot-note {
+  margin-top: 10px !important;
+  font-size: 13px !important;
+  color: var(--fg-3) !important;
+}
+.term-label {
+  margin: 4px 0 -4px;
+  font-size: 13px;
+  color: var(--fg-3);
+}

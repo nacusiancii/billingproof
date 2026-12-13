@@ -55,7 +55,7 @@ function Spot({ className = "", children, delay = 0 }: { className?: string; chi
   );
 }
 
-const WORDS = ["agent", "billing code", "webhooks", "next deploy"];
+const WORDS = ["agent", "billing", "webhooks", "LLM"];
 
 function Rotator() {
   const [i, setI] = useState(0);
@@ -76,7 +76,7 @@ function ReceiptLines() {
   const lines = [
     ["INV-IDEM caught", "$0.50"],
     ["INV-MONO caught", "$0.50"],
-    ["140 transitions", "$1.40"],
+    ["140 chaos transitions", "$1.40"],
   ];
   return (
     <div className="receipt mono">
@@ -112,16 +112,16 @@ export function LandingView({ session, onNavigate }: { session: Session; onNavig
       <section className="lp-hero">
         <div className="lp-hero-copy">
           <span className="eyebrow" data-reveal>
-            <span className="eyebrow-dot" /> Verification as a Service
+            <span className="eyebrow-dot" /> Verification as a Service · CLI + MCP
           </span>
           <h1 className="lp-hero-title" data-reveal style={{ transitionDelay: "60ms" }}>
             Give your <Rotator />
             <br />a hill to climb.
           </h1>
           <p className="lp-hero-sub" data-reveal style={{ transitionDelay: "120ms" }}>
-            Chaos tests for billing. One score, 0&nbsp;to&nbsp;100.
+            Attack your Stripe billing against 6&nbsp;invariants. Score&nbsp;0–100.
             <br />
-            Pay only when we catch a bug.
+            $0.50 per unique bug. $0.01 per transition. $5&nbsp;free.
           </p>
           <div className="lp-hero-ctas" data-reveal style={{ transitionDelay: "180ms" }}>
             <a href="#/try" className="cta cta-primary" onClick={go("try")} data-testid="cta-try">
@@ -143,8 +143,8 @@ export function LandingView({ session, onNavigate }: { session: Session; onNavig
       <section className="bento" aria-label="Why BillingProof">
         <Spot className="b-vaas">
           <ShieldCheck className="b-icon" size={20} />
-          <h2>Verification as a Service</h2>
-          <p>6 invariants. Deterministic seeds. Minimal failing trace.</p>
+          <h2>6 billing invariants</h2>
+          <p>Duplicate webhooks, late events, forged signatures, overage. Deterministic seeds.</p>
           <div className="chips mono">
             {["SIG", "IDEM", "MONO", "REVOKE", "OVERAGE", "COMMUTE"].map((c, i) => (
               <span key={c} style={{ animationDelay: `${i * 90}ms` }}>
@@ -155,8 +155,8 @@ export function LandingView({ session, onNavigate }: { session: Session; onNavig
         </Spot>
         <Spot className="b-hill" delay={80}>
           <Mountain className="b-icon" size={20} />
-          <h2>A hill to climb</h2>
-          <p>Your agent fixes, reruns, climbs. A held-out seed stops it gaming the test.</p>
+          <h2>Fix, rerun, reach 100</h2>
+          <p>100 only counts if a held-out random seed passes too.</p>
           <div className="mini-steps mono">
             <span>34</span>
             <ArrowRight size={12} />
@@ -169,14 +169,15 @@ export function LandingView({ session, onNavigate }: { session: Session; onNavig
           <Receipt className="b-icon" size={20} />
           <h2>Outcome-based billing</h2>
           <p>
-            <b className="mono">$0.50</b> per bug caught. <b className="mono">$0.01</b> per transition.{" "}
+            <b className="mono">$0.50</b> per unique defect. <b className="mono">$0.01</b> per chaos transition.{" "}
             <b className="mono">$5</b> free.
           </p>
           <ReceiptLines />
+          <p className="spot-note">Same defect across reruns? Charged once.</p>
         </Spot>
         <Spot className="b-prov" delay={240}>
           <Plug className="b-icon" size={20} />
-          <h2>Providers</h2>
+          <h2>Stripe live. More next.</h2>
           <ul className="prov">
             <li>
               <span className="prov-name">Stripe</span>
@@ -184,11 +185,11 @@ export function LandingView({ session, onNavigate }: { session: Session; onNavig
             </li>
             <li>
               <span className="prov-name">Paddle</span>
-              <span className="pill">Next</span>
+              <span className="pill">Planned</span>
             </li>
             <li>
               <span className="prov-name">HubSpot</span>
-              <span className="pill">Next</span>
+              <span className="pill">Planned</span>
             </li>
           </ul>
         </Spot>
@@ -196,8 +197,8 @@ export function LandingView({ session, onNavigate }: { session: Session; onNavig
 
       <section className="agents" data-reveal aria-label="For agents">
         <div>
-          <span className="eyebrow eyebrow-quiet">For agents</span>
-          <h2>Paste this into your agent.</h2>
+          <span className="eyebrow eyebrow-quiet">CLI + MCP</span>
+          <h2>Add the MCP server.</h2>
         </div>
         <div className="agent-cmd">
           <code className="mono">claude mcp add billingproof -- billingproof mcp</code>

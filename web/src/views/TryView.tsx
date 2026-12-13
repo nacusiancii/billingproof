@@ -53,14 +53,14 @@ export function TryView({
                       onSession(saveSession({ name: n }));
                     }}
                   >
-                    Skip — run locally
+                    Run locally
                   </button>
                 )}
               />
             ) : (
               <div className="try-done">
                 <span>
-                  {session.apiKey ? "Account ready" : "Local mode"} · <b>{session.name}</b>
+                  {session.apiKey ? "Account ready · $5 credit" : "Local mode"} · <b>{session.name}</b>
                 </span>
                 <button
                   type="button"
@@ -100,7 +100,7 @@ export function TryView({
                   </div>
                 </div>
                 <p className="try-hint">
-                  macOS &amp; Linux. {session.apiKey ? "Your key is in the copied command." : "Runs fully offline with --local."}
+                  macOS &amp; Linux. {session.apiKey ? "API key included when copied." : "Runs offline with --local."}
                 </p>
               </div>
             )}
@@ -112,7 +112,7 @@ export function TryView({
             <span className="try-num">3</span>
           </div>
           <div className="try-body">
-            <h2 className="try-title">Hand it to your agent.</h2>
+            <h2 className="try-title">Connect MCP, prompt your agent.</h2>
             {step === 2 && (
               <div className="try-reveal" style={{ animationDelay: "120ms" }}>
                 <div className="term term-light">
@@ -121,6 +121,7 @@ export function TryView({
                     <CopyButton text={MCP_ADD} label="Copy" variant="button" />
                   </div>
                 </div>
+                <p className="term-label">Then paste this into your agent:</p>
                 <div className="term term-light">
                   <div className="term-body term-body-col">
                     <pre className="mono">{AGENT_PROMPT}</pre>

@@ -38,9 +38,9 @@ export function NameForm({
       const msg = err instanceof Error ? err.message : "Could not create account.";
       if (/provision/i.test(msg)) {
         setNeedInvite(true);
-        setError(invite ? "That invite code didn't work." : null);
+        setError(invite ? "Invalid invite code." : null);
       } else if (/rate/i.test(msg)) {
-        setError("Too many sign-ups from this network. Try again in an hour.");
+        setError("Sign-up limit hit. Retry in an hour.");
       } else {
         setError(msg);
       }
@@ -119,7 +119,7 @@ export function NameGate({
               I have a key
             </button>
             <button type="button" className="cta cta-link" onClick={onDemo} data-testid="gate-demo">
-              Explore demo
+              View demo
             </button>
           </>
         )}
